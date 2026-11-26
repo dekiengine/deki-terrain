@@ -1,0 +1,26 @@
+{
+  "id": "deki-terrain",
+  "displayName": "Terrain",
+  "minEngine": "0.40.0",
+  "tags": [
+    "transform_3d"
+  ],
+  "buildDefine": "DEKI_PACKAGE_TERRAIN",
+  "requires": [
+    "deki-rendering",
+    "deki-2d",
+    "deki-3d"
+  ],
+  "features": [
+    {
+      "id": "terrain",
+      "displayName": "Terrain",
+      "buildDefine": "DEKI_FEATURE_TERRAIN",
+      "defaultEnabled": true,
+      "componentTypes": [
+        "TerrainComponent"
+      ]
+    }
+  ],
+  "dependencies": {}
+}

@@ -1,0 +1,253 @@
+// What the terrain generator promises: the same numbers make the same ground,
+// its heights span the height asked for, erosion wears it, and its mesh is
+// well formed, inside its bounds, and lit from above.
+
+#include "TerrainGenerator.h"
+
+#include "deki-3d/Math3D.h"
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace
+{
+
+using DekiTerrain::BuildTerrainMesh;
+using DekiTerrain::GenerateHeights;
+using DekiTerrain::kMaxResolution;
+using DekiTerrain::TerrainChunk;
+using DekiTerrain::TerrainHeights;
+using DekiTerrain::TerrainMesh;
+using DekiTerrain::TerrainSpec;
+
+TerrainSpec Small()
+{
+    TerrainSpec spec;
+    spec.resolution = 65;
+    spec.size = 128.0f;
+    spec.height = 40.0f;
+    return spec;
+}
+
+TEST(TerrainGenerator, SameNumbersMakeTheSameGround)
+{
+    TerrainHeights a;
+    TerrainHeights b;
+    ASSERT_TRUE(GenerateHeights(Small(), a));
+    ASSERT_TRUE(GenerateHeights(Small(), b));
+    ASSERT_EQ(a.heights.Count(), b.heights.Count());
+    EXPECT_EQ(std::memcmp(a.heights.Data(), b.heights.Data(), a.heights.Bytes()), 0);
+
+    TerrainSpec other = Small();
+    other.seed = 8;
+    TerrainHeights c;
+    ASSERT_TRUE(GenerateHeights(other, c));
+    EXPECT_NE(std::memcmp(a.heights.Data(), c.heights.Data(), a.heights.Bytes()), 0);
+}
+
+TEST(TerrainGenerator, HeightsSpanTheHeightAskedFor)
+{
+    TerrainSpec spec = Small();
+    spec.erosion = 0.0f;
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    float low = 1e30f;
+    float high = -1e30f;
+    for (float h : heights.heights)
+    {
+        ASSERT_TRUE(std::isfinite(h));
+        low = std::min(low, h);
+        high = std::max(high, h);
+    }
+    EXPECT_NEAR(low, 0.0f, 1e-3f);
+    EXPECT_NEAR(high, spec.height, 1e-3f);
+}
+
+TEST(TerrainGenerator, ErosionWearsTheGround)
+{
+    TerrainSpec spec = Small();
+    spec.erosion = 0.0f;
+    TerrainHeights raw;
+    ASSERT_TRUE(GenerateHeights(spec, raw));
+    spec.erosion = 1.0f;
+    TerrainHeights worn;
+    ASSERT_TRUE(GenerateHeights(spec, worn));
+    float moved = 0.0f;
+    for (size_t i = 0; i < raw.heights.Count(); ++i)
+    {
+        ASSERT_TRUE(std::isfinite(worn.heights[i]));
+        moved += std::fabs(raw.heights[i] - worn.heights[i]);
+    }
+    EXPECT_GT(moved / static_cast<float>(raw.heights.Count()), 0.01f);
+}
+
+TEST(TerrainGenerator, ResolutionIsOneMoreThanAPowerOfTwo)
+{
+    EXPECT_EQ(DekiTerrain::ChunkedResolution(3), 33);
+    EXPECT_EQ(DekiTerrain::ChunkedResolution(65), 65);
+    EXPECT_EQ(DekiTerrain::ChunkedResolution(129), 129);
+    EXPECT_EQ(DekiTerrain::ChunkedResolution(140), 129);
+    EXPECT_EQ(DekiTerrain::ChunkedResolution(250), 257);
+    EXPECT_EQ(DekiTerrain::ChunkedResolution(100000), kMaxResolution);
+}
+
+TEST(TerrainGenerator, MeshIsWellFormed)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(spec, heights, mesh));
+    const uint32_t n = static_cast<uint32_t>(heights.resolution);
+    ASSERT_EQ(mesh.resolution, static_cast<int32_t>(n));
+    EXPECT_GT(mesh.VertexCount(), n * n);  // the grid, and the skirts below its lines
+    EXPECT_EQ(mesh.ChunkCount(), static_cast<uint32_t>(mesh.chunksAcross * mesh.chunksAcross));
+    EXPECT_EQ(mesh.surface.Count(), static_cast<size_t>(n) * n * 4);
+    // Level 0 of every piece is every cell of the grid, once.
+    uint32_t ground = 0;
+    for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
+    {
+        ground += mesh.chunks[c].groundCount[0];
+    }
+    EXPECT_EQ(ground, (n - 1) * (n - 1) * 6);
+    for (uint32_t i = 0; i < mesh.IndexCount(); ++i)
+    {
+        ASSERT_LT(mesh.indices[i], mesh.VertexCount());
+    }
+    for (uint32_t i = 0; i < mesh.VertexCount(); ++i)
+    {
+        const Deki3D::VertexPNTC& vertex = mesh.vertices[i];
+        const float length = std::sqrt(vertex.normal.x * vertex.normal.x + vertex.normal.y * vertex.normal.y +
+                                       vertex.normal.z * vertex.normal.z);
+        ASSERT_NEAR(length, 1.0f, 0.01f);
+        ASSERT_GT(vertex.normal.y, 0.0f);
+        ASSERT_GE(vertex.position.x, mesh.boundsMin.x);
+        ASSERT_LE(vertex.position.x, mesh.boundsMax.x);
+        ASSERT_GE(vertex.position.y, mesh.boundsMin.y);
+        ASSERT_LE(vertex.position.y, mesh.boundsMax.y);
+        ASSERT_EQ(vertex.color >> 24, 0xFFu);
+    }
+    EXPECT_NEAR(mesh.boundsMin.x, -spec.size * 0.5f, 1e-3f);
+    EXPECT_NEAR(mesh.boundsMax.z, spec.size * 0.5f, 1e-3f);
+}
+
+TEST(TerrainGenerator, GroundFacesUpAndSkirtsFaceOut)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(spec, heights, mesh));
+    for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
+    {
+        const TerrainChunk& chunk = mesh.chunks[c];
+        const Deki::Vector3 middle = (chunk.boundsMin + chunk.boundsMax) * 0.5f;
+        for (int level = 0; level < mesh.levels; ++level)
+        {
+            for (uint32_t i = 0; i < chunk.indexCount[level]; i += 3)
+            {
+                const uint32_t at = chunk.firstIndex[level] + i;
+                const Deki::Vector3& a = mesh.vertices[mesh.indices[at]].position;
+                const Deki::Vector3& b = mesh.vertices[mesh.indices[at + 1]].position;
+                const Deki::Vector3& d = mesh.vertices[mesh.indices[at + 2]].position;
+                const Deki::Vector3 u = b - a;
+                const Deki::Vector3 v = d - a;
+                const Deki::Vector3 facing(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x);
+                if (i < chunk.groundCount[level])
+                {
+                    ASSERT_GT(facing.y, 0.0f);
+                }
+                else
+                {
+                    // A skirt stands upright and faces away from its piece's middle.
+                    const Deki::Vector3 centre = (a + b + d) * (1.0f / 3.0f);
+                    ASSERT_NEAR(facing.y, 0.0f, 1e-3f);
+                    ASSERT_GT(facing.x * (centre.x - middle.x) + facing.z * (centre.z - middle.z), 0.0f);
+                }
+            }
+        }
+    }
+}
+
+TEST(TerrainGenerator, LevelsGetCoarser)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(spec, heights, mesh));
+    ASSERT_GT(mesh.levels, 3);
+    for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
+    {
+        const TerrainChunk& chunk = mesh.chunks[c];
+        EXPECT_EQ(chunk.error[0], 0.0f);
+        for (int level = 1; level < mesh.levels; ++level)
+        {
+            EXPECT_LT(chunk.groundCount[level], chunk.groundCount[level - 1]);
+            EXPECT_GE(chunk.error[level], chunk.error[level - 1]);
+        }
+        // The coarsest is one cell: two triangles.
+        EXPECT_EQ(chunk.groundCount[mesh.levels - 1], 6u);
+    }
+}
+
+TEST(TerrainGenerator, NearPiecesFinerThanFarOnes)
+{
+    // Ground wide enough that its far side is a long way off.
+    TerrainSpec spec = Small();
+    spec.resolution = 257;
+    spec.size = 2000.0f;
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(spec, heights, mesh));
+    // Looking along -z from just inside the near edge, above the ground.
+    const Deki::Vector3 eye(0.0f, spec.height + 2.0f, spec.size * 0.5f - 1.0f);
+    const Deki::Mat4 toClip =
+        Deki3D::Mul(Deki3D::Perspective(1.0f, 1.5f, 0.1f, 2000.0f),
+                    Deki3D::LookAt(eye, eye + Deki::Vector3(0.0f, -0.3f, -1.0f), Deki::Vector3(0.0f, 1.0f, 0.0f)));
+    std::vector<int8_t> levels(mesh.ChunkCount());
+    DekiTerrain::ChooseLevels(mesh, toClip, eye, 600.0f, 2.0f, levels.data());
+    const int across = mesh.chunksAcross;
+    const int middle = across / 2;
+    const int8_t near = levels[static_cast<size_t>(across - 1) * across + middle];
+    const int8_t far = levels[static_cast<size_t>(0) * across + middle];
+    ASSERT_GE(near, 0);
+    ASSERT_GE(far, 0);
+    EXPECT_LT(near, far);
+
+    // Turned round, the ground is behind the eye and nothing is drawn but the
+    // pieces it stands over.
+    const Deki::Mat4 away =
+        Deki3D::Mul(Deki3D::Perspective(1.0f, 1.5f, 0.1f, 2000.0f),
+                    Deki3D::LookAt(eye, eye + Deki::Vector3(0.0f, 0.0f, 1.0f), Deki::Vector3(0.0f, 1.0f, 0.0f)));
+    DekiTerrain::ChooseLevels(mesh, away, eye, 600.0f, 2.0f, levels.data());
+    int drawn = 0;
+    for (int8_t level : levels)
+    {
+        drawn += level >= 0 ? 1 : 0;
+    }
+    EXPECT_LE(drawn, across);
+    EXPECT_EQ(levels[0], -1);
+}
+
+TEST(TerrainGenerator, SampleMatchesTheCorners)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    const float step = heights.size / static_cast<float>(heights.resolution - 1);
+    const float half = heights.size * 0.5f;
+    for (int z = 0; z < heights.resolution; z += 7)
+    {
+        for (int x = 0; x < heights.resolution; x += 5)
+        {
+            EXPECT_NEAR(heights.Sample(x * step - half, z * step - half), heights.At(x, z), 1e-3f);
+        }
+    }
+}
+
+}  // namespace
