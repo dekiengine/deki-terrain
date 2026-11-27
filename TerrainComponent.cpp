@@ -3,6 +3,7 @@
 #include "deki-3d/Mesh3DBackend.h"  // NextRevision
 
 #include <algorithm>
+#include <deki/profiling/Profiler.h>
 
 namespace DekiTerrain
 {
@@ -173,6 +174,7 @@ const Deki3D::Mesh3D* TerrainComponent::ProvideMesh()
 
 const Deki3D::Mesh3D* TerrainComponent::ProvideMeshSeen(const Deki3D::MeshView& view, float pixelsAcross)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "Terrain levels of detail");
     (void)pixelsAcross;
     Refresh();
     if (!Ground())
@@ -210,6 +212,7 @@ uint32_t TerrainComponent::FinestTriangles() const
 
 void TerrainComponent::RefreshTextures()
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "Terrain textures");
     Deki3D::Material3D& ground = m_Materials[0];
     for (const Deki3D::Texture3D*& texture : ground.shaderTextures)
     {

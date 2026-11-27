@@ -6,6 +6,8 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Added
+- **Profiling scopes** for picking the pieces' levels of detail and the
+  textures, shown in the editor Profiler's Timeline.
 - **Made in the editor, baked for the game.** A `.terrain` file holds the
   heights, holes, layers and painted weights; the Terrain's Inspector edits
   it (New terrain, Ground, Layers, Generator, Paint By Rules), each change an
