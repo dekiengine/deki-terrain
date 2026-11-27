@@ -19,6 +19,11 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   way to draw it, its side-projected layers chosen by `uParams.y`.
 - **Holes**, cut from the mesh, keeping their shape at every level of detail.
 - **`terrain_create`**, a tool that makes a `.terrain` file.
+- **Brushes.** Raise and lower, Smooth, Flatten, Paint a layer and cut Holes,
+  in the Scene view's 3D view, each stroke one step of Undo, the ground drawn
+  as it changes and baked when the stroke ends.
+- **Skirts only as deep as needed**, from the pieces beside each corner, and
+  none where the ground is all hole.
 - **Heightmaps.** Import Heightmap, and `terrain_create`'s `heightmap`, take the heights
   from a greyscale image; a 16-bit PNG keeps its 65,536 levels.
 - **Terrain.** A component that makes ground from a few numbers and gives it

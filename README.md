@@ -25,6 +25,7 @@ The Inspector edits the file, each change one step of Undo:
 
 | Section | What it does |
 |---|---|
+| Brushes | **Raise** (Shift lowers), **Smooth**, **Flatten** (to a Level; Ctrl and click picks the ground's), **Paint** (a layer over the others) and **Holes** (Shift fills), with Brush Size and Strength. Drag over the ground in the Scene view's 3D view; the ring shows where. Each stroke is one step of Undo. While it lasts the ground is drawn from its corners' colours; it is baked when the stroke ends. |
 | Ground | Size, Height and Resolution (65, 129, 257 or 513 heights a side), with **Apply**. A new resolution is read from the old heights. **Import Heightmap** takes the heights from a greyscale image in the project: black the lowest ground, white the highest, the image's top the ground's -Z edge. A 16-bit PNG keeps its 65,536 levels, so slopes stay smooth; 8-bit images (PNG, JPG, TGA, BMP) have 256. |
 | Layers | The layers, each a photo (a texture in the project): pick one, **Add Layer**, **Remove**. **Bake Grain** bakes the base layers' grain for a shader that reads it. |
 | Generator | Seed, Mountains, Features, Warp, Erosion and Erosion Steps; **Generate** replaces the heights. |
@@ -81,11 +82,13 @@ vertices' colours.
 
 ## Holes
 
-A `.terrain` keeps a hole mask the size of its weights. The bake cuts the
+The Holes brush paints a mask the size of the weights. The bake cuts the
 cells a hole covers wholly out of the mesh, at every level of detail: where a
 coarser cell holds part of a hole it is drawn with the finest cells there,
-so the hole keeps its shape from any distance. Painting holes, and cutting
-their edges finer with an alpha test, comes with the brushes.
+so the hole keeps its shape from any distance. The pieces' skirts, which hide
+the cracks between pieces at different levels, hang only as deep as the
+pieces beside them stray, and none hangs from an edge whose ground is all
+hole, so a way into a cave is clear.
 
 ## Baking
 

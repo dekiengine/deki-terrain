@@ -1,5 +1,11 @@
 // Terrains in the editor: the .terrain asset type and its bake, the
-// Terrain's Inspector, and the `terrain_create` tool.
+// Terrain's Inspector with its brushes, and the `terrain_create` tool.
+//
+// The brushes work in the Scene view's 3D view: the Terrain selected and a
+// brush chosen in its Inspector, a press over the ground starts a stroke.
+// While it lasts the terrain is drawn from a mesh the stroke changes as it
+// goes, coloured from its corners; when it ends the file is saved and baked,
+// the whole stroke one step of Undo.
 //
 // A .terrain file is what is authored (TerrainSource.h). The editor bakes it
 // into what a game loads (TerrainAsset.h): into the asset cache for the
@@ -26,14 +32,18 @@
 #include <deki-editor/EditorRegistry.h>
 #include <deki-editor/EditorUI.h>
 #include <deki-editor/Localization.h>
+#include <deki-editor/SceneView.h>
 #include <deki-editor/TextureImporter.h>
 #include <deki/LogSystem.h>
 #include <deki/Object.h>
 #include <deki/assets/AssetManager.h>
 
+#include "deki-3d/Math3D.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -92,7 +102,9 @@ bool LoadSource(const std::string& absolutePath, TerrainSource& out, std::string
     return DecodeTerrainSource(bytes.data(), bytes.size(), out, error);
 }
 
-/// The absolute path of the asset with `guid`, or empty.
+/// The absolute path of the asset with `guid`, or empty. While the editor
+/// is still finding the project's assets (a terrain baked as it opens), from
+/// the sidecar beside the asset, which holds its GUID.
 std::string PathOf(const std::string& projectPath, const std::string& guid)
 {
     if (guid.empty())
@@ -100,7 +112,35 @@ std::string PathOf(const std::string& projectPath, const std::string& guid)
         return {};
     }
     const std::string relative = AssetDatabase::GUIDToAssetPath(guid);
-    return relative.empty() ? std::string() : (fs::path(projectPath) / relative).string();
+    if (!relative.empty())
+    {
+        return (fs::path(projectPath) / relative).string();
+    }
+    std::error_code ec;
+    for (const char* root : { "assets", "packages" })
+    {
+        for (auto it = fs::recursive_directory_iterator(fs::path(projectPath) / root, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        {
+            const fs::path& sidecar = it->path();
+            if (sidecar.extension() != ".data" || !it->is_regular_file(ec))
+            {
+                continue;
+            }
+            std::ifstream in(sidecar);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (text.find(guid) != std::string::npos)
+            {
+                fs::path asset = sidecar;
+                asset.replace_extension();
+                if (fs::exists(asset, ec))
+                {
+                    return asset.string();
+                }
+            }
+        }
+    }
+    return {};
 }
 
 /// The layers' photos as their image files hold them: the bake reads them
@@ -256,6 +296,86 @@ std::string NewTerrainPath(const std::string& projectPath, const std::string& na
 }
 
 // ---------------------------------------------------------------------------
+// Where the brush is
+// ---------------------------------------------------------------------------
+
+/// The object's world transform, as deki-3d draws it.
+Deki::Mat4 ModelOf(const Deki::Object& obj)
+{
+    return Deki3D::Compose(obj.GetWorldX(), obj.GetWorldY(), obj.GetWorldZ(), obj.GetWorldRotationX(),
+                           obj.GetWorldRotationY(), obj.GetWorldRotation(), obj.GetWorldScaleX(), obj.GetWorldScaleY(),
+                           obj.GetWorldScaleZ());
+}
+
+/// `place` in the object's own space: unmoved, unturned and unscaled.
+Deki::Vector3 ToObject(const Deki::Object& obj, const Deki::Vector3& place)
+{
+    const Deki::Vector3 origin(obj.GetWorldX(), obj.GetWorldY(), obj.GetWorldZ());
+    const Deki::Mat4 rotation =
+        Deki3D::Mul(Deki3D::RotateZ(obj.GetWorldRotation()),
+                    Deki3D::Mul(Deki3D::RotateY(obj.GetWorldRotationY()), Deki3D::RotateX(obj.GetWorldRotationX())));
+    const Deki::Vector3 offset = place - origin;
+    const auto along = [&](const Deki::Vector3& axis, float scale)
+    {
+        const float length = offset.Dot(Deki3D::TransformDirection(rotation, axis));
+        return std::fabs(scale) > 1e-6f ? length / scale : length;
+    };
+    return Deki::Vector3(along(Deki::Vector3(1.0f, 0.0f, 0.0f), obj.GetWorldScaleX()),
+                         along(Deki::Vector3(0.0f, 1.0f, 0.0f), obj.GetWorldScaleY()),
+                         along(Deki::Vector3(0.0f, 0.0f, 1.0f), obj.GetWorldScaleZ()));
+}
+
+/// Where the ray from `origin` along `direction` (the object's own space)
+/// first meets the ground of `heights`. False when it misses.
+bool HitGround(const TerrainHeights& heights, const Deki::Vector3& origin, const Deki::Vector3& direction,
+               Deki::Vector3& hit)
+{
+    if (heights.resolution < 2)
+    {
+        return false;
+    }
+    const float half = heights.size * 0.5f;
+    const float step = heights.size / static_cast<float>(heights.resolution - 1) * 0.5f;
+    const auto above = [&](float t)
+    {
+        const Deki::Vector3 p = origin + direction * t;
+        return p.y - heights.Sample(p.x, p.z);
+    };
+    const auto inside = [&](float t)
+    {
+        const Deki::Vector3 p = origin + direction * t;
+        return p.x >= -half && p.x <= half && p.z >= -half && p.z <= half;
+    };
+    const float reach = heights.size * 8.0f + origin.Length();
+    float last = 0.0f;
+    bool lastInside = inside(0.0f);
+    float lastAbove = lastInside ? above(0.0f) : 1.0f;
+    for (float t = step; t < reach; t += step)
+    {
+        const bool in = inside(t);
+        if (in)
+        {
+            const float now = above(t);
+            if (lastInside && now <= 0.0f && lastAbove > 0.0f)
+            {
+                float lo = last, hi = t;
+                for (int i = 0; i < 12; ++i)
+                {
+                    const float mid = (lo + hi) * 0.5f;
+                    (above(mid) > 0.0f ? lo : hi) = mid;
+                }
+                hit = origin + direction * hi;
+                return true;
+            }
+            lastAbove = now;
+        }
+        last = t;
+        lastInside = in;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // The Inspector
 // ---------------------------------------------------------------------------
 
@@ -278,6 +398,7 @@ public:
         const std::string projectPath = EditorApplication::Get().GetProjectPath();
         ui.PropertyField("terrain");
         ui.PropertyField("pixelError");
+        m_Component = component;
 
         const std::string relative =
             component->terrain.HasGuid() ? AssetDatabase::GUIDToAssetPath(component->terrain.guid) : std::string();
@@ -296,6 +417,11 @@ public:
         {
             ShowError();
             return;
+        }
+
+        if (ui.SectionHeader(Tr("Brushes")))
+        {
+            DrawBrushes();
         }
 
         if (ui.SectionHeader(Tr("Ground")))
@@ -397,7 +523,377 @@ public:
         ShowError();
     }
 
+    void OnDrawGizmosSelected(Deki::Component* comp) override
+    {
+        auto* component = static_cast<TerrainComponent*>(comp);
+        Deki::Object* object = component ? component->GetOwner() : nullptr;
+        auto& view = SceneView::Get();
+        if (m_Brush == Brush::None || !object || !view.Is3D() || m_Loaded.empty() || component != m_Component)
+        {
+            EndStroke();
+            return;
+        }
+        auto& ui = EditorUI::Get();
+        Deki::Vector3 eye, way;
+        view.MouseRay(eye, way);
+        const Deki::Vector3 from = ToObject(*object, eye);
+        Deki::Vector3 along = ToObject(*object, eye + way) - from;
+        along.Normalize();
+        const TerrainHeights& heights = m_Stroking ? m_LiveHeights : m_Heights;
+        Deki::Vector3 hit;
+        const bool onGround = HitGround(heights, from, along, hit);
+        if (view.IsPointerOnCanvas() && !ui.IsKeyAlt())
+        {
+            // The brush has the left button: it does not pick objects.
+            view.ClaimMouse();
+        }
+        if (onGround)
+        {
+            DrawRing(*object, heights, hit);
+        }
+        const bool press = view.IsPointerOnCanvas() && onGround && ui.IsMouseClicked(0) && !ui.IsKeyAlt();
+        if (press && m_Brush == Brush::Flatten && ui.IsKeyCtrl())
+        {
+            m_FlattenLevel = std::clamp(hit.y / std::max(m_Source.height, 1e-3f), 0.0f, 1.0f);
+            return;
+        }
+        if (press)
+        {
+            BeginStroke(*component);
+        }
+        if (m_Stroking && ui.IsMouseDown(0))
+        {
+            if (onGround)
+            {
+                Dab(hit, std::min(ui.GetDeltaTime(), 0.1f), ui.IsKeyShift());
+                component->ShowEditing(&m_LiveMesh);
+                // The Scene view draws again when the assets change.
+                if (Deki::AssetManager* assets = Deki::AssetManager::Get())
+                {
+                    assets->AdvanceEpoch();
+                }
+            }
+        }
+        else if (m_Stroking)
+        {
+            EndStroke();
+        }
+    }
+
 private:
+    enum class Brush
+    {
+        None,
+        Raise,
+        Smooth,
+        Flatten,
+        Paint,
+        Holes,
+    };
+
+    void DrawBrushes()
+    {
+        auto& ui = EditorUI::Get();
+        const struct
+        {
+            Brush brush;
+            const char* label;
+        } brushes[] = { { Brush::Raise, TrMark("Raise") },
+                        { Brush::Smooth, TrMark("Smooth") },
+                        { Brush::Flatten, TrMark("Flatten") },
+                        { Brush::Paint, TrMark("Paint") },
+                        { Brush::Holes, TrMark("Holes") } };
+        bool first = true;
+        for (const auto& b : brushes)
+        {
+            if (!first)
+            {
+                ui.SameLine();
+            }
+            first = false;
+            // The brush in use marked, as a pressed button would be.
+            // Its own id: the rules have a Paint button too.
+            const std::string label =
+                (m_Brush == b.brush ? std::string("> ") : std::string()) + Tr(b.label) + "##brush" + b.label;
+            if (ui.Button(label.c_str()))
+            {
+                m_Brush = m_Brush == b.brush ? Brush::None : b.brush;
+            }
+        }
+        if (m_Brush == Brush::None)
+        {
+            ui.Hint(Tr("Pick a brush, then drag over the ground in the Scene view's 3D view."));
+            return;
+        }
+        ui.SliderField(Tr("Brush Size"), &m_BrushSize, 0.5f, std::max(1.0f, m_Source.size * 0.5f));
+        ui.SliderField(Tr("Strength"), &m_Strength, 0.01f, 1.0f);
+        switch (m_Brush)
+        {
+            case Brush::Raise: ui.Hint(Tr("Raises the ground; with Shift, lowers it.")); break;
+            case Brush::Smooth: ui.Hint(Tr("Evens the ground out.")); break;
+            case Brush::Flatten:
+                ui.SliderField(Tr("Level"), &m_FlattenLevel, 0.0f, 1.0f);
+                ui.Hint(Tr("Pulls the ground to the level, of the height. Ctrl and click picks the ground's."));
+                break;
+            case Brush::Paint:
+                ui.SliderField(Tr("Layer"), &m_PaintLayer, 0, std::max(0, m_Source.LayerCount() - 1));
+                ui.Hint(Tr("Lays the layer over the others."));
+                break;
+            case Brush::Holes:
+                ui.Hint(Tr("Cuts a way into the ground, for a cave; with Shift, fills it again. It shows once the "
+                           "stroke ends."));
+                break;
+            case Brush::None: break;
+        }
+    }
+
+    /// The brush's ring over the ground round `centre` (own space).
+    void DrawRing(const Deki::Object& object, const TerrainHeights& heights, const Deki::Vector3& centre) const
+    {
+        auto& view = SceneView::Get();
+        const Deki::Mat4 model = ModelOf(object);
+        constexpr int kSegments = 48;
+        float lastX = 0.0f, lastY = 0.0f;
+        bool lastOk = false;
+        for (int i = 0; i <= kSegments; ++i)
+        {
+            const float a = static_cast<float>(i) / kSegments * 6.2831853f;
+            Deki::Vector3 p(centre.x + std::cos(a) * m_BrushSize, 0.0f, centre.z + std::sin(a) * m_BrushSize);
+            p.y = heights.Sample(p.x, p.z) + 0.05f;
+            float w = 1.0f;
+            const Deki::Vector3 world = Deki3D::TransformPoint(model, p, w);
+            float x = 0.0f, y = 0.0f;
+            const bool ok = view.WorldToScreen(world, x, y);
+            if (ok && lastOk)
+            {
+                view.DrawLine(lastX, lastY, x, y, SceneView::Rgba(255, 220, 90), 2.0f);
+            }
+            lastX = x;
+            lastY = y;
+            lastOk = ok;
+        }
+    }
+
+    void BeginStroke(TerrainComponent& component)
+    {
+        if (m_Stroking)
+        {
+            return;
+        }
+        m_StrokeBefore = m_Bytes;
+        if (!HeightsFromSamples(m_Source.heights.data(), m_Source.resolution, m_Source.size, m_Source.height,
+                                m_LiveHeights) ||
+            !BuildTerrainMesh(m_LiveHeights, m_LiveMesh))
+        {
+            return;
+        }
+        LayerColours();
+        Recolour();
+        m_Stroking = true;
+        m_Stroked = false;
+        component.ShowEditing(&m_LiveMesh);
+    }
+
+    void EndStroke()
+    {
+        if (!m_Stroking)
+        {
+            return;
+        }
+        m_Stroking = false;
+        if (m_Stroked)
+        {
+            const char* what = m_Brush == Brush::Paint   ? Tr("Paint the terrain")
+                               : m_Brush == Brush::Holes ? Tr("Cut holes in the terrain")
+                                                         : Tr("Shape the terrain");
+            Change(what, EditorApplication::Get().GetProjectPath(), m_Loaded, m_StrokeBefore, m_Source);
+            m_Loaded.clear();
+        }
+        if (m_Component)
+        {
+            m_Component->ShowEditing(nullptr);
+        }
+    }
+
+    /// Each layer's photo's average colour, for the stroke's vertex colours.
+    void LayerColours()
+    {
+        std::string key;
+        for (const TerrainLayer& layer : m_Source.layers)
+        {
+            key += layer.texture + ";";
+        }
+        if (key == m_ColoursFor)
+        {
+            return;
+        }
+        m_ColoursFor = key;
+        const Photos photos = LoadPhotos(m_Source, EditorApplication::Get().GetProjectPath());
+        for (int i = 0; i < m_Source.LayerCount(); ++i)
+        {
+            GroundPhoto made;
+            if (photos.images[static_cast<size_t>(i)].Valid())
+            {
+                BuildGroundPhoto(photos.images[static_cast<size_t>(i)], made);
+            }
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                m_Colours[i][ch] = made.average[ch];
+            }
+        }
+    }
+
+    void Recolour()
+    {
+        GroundMapSpec spec;
+        spec.surface = m_LiveMesh.surface.Data();
+        spec.surfaceResolution = m_LiveMesh.resolution;
+        spec.weights = m_Source.weights.data();
+        spec.weightSide = m_Source.weightSide;
+        spec.layerCount = m_Source.LayerCount();
+        spec.average = m_Colours;
+        ColourTerrainMesh(spec, m_LiveMesh);
+    }
+
+    /// The brush at `hit` (own space) for `dt` seconds; `shift` the other way.
+    void Dab(const Deki::Vector3& hit, float dt, bool shift)
+    {
+        const float r = std::max(m_BrushSize, 1e-3f);
+        const float half = m_Source.size * 0.5f;
+        const auto falloff = [&](float x, float z)
+        {
+            const float d = std::sqrt((x - hit.x) * (x - hit.x) + (z - hit.z) * (z - hit.z)) / r;
+            if (d >= 1.0f)
+            {
+                return 0.0f;
+            }
+            const float t = 1.0f - d;
+            return t * t * (3.0f - 2.0f * t);
+        };
+        m_Stroked = true;
+        if (m_Brush == Brush::Paint || m_Brush == Brush::Holes)
+        {
+            const int side = m_Source.weightSide;
+            const float texel = m_Source.size / static_cast<float>(side - 1);
+            const int x0 = std::max(0, static_cast<int>((hit.x - r + half) / texel));
+            const int x1 = std::min(side - 1, static_cast<int>((hit.x + r + half) / texel) + 1);
+            const int z0 = std::max(0, static_cast<int>((hit.z - r + half) / texel));
+            const int z1 = std::min(side - 1, static_cast<int>((hit.z + r + half) / texel) + 1);
+            const int layers = m_Source.LayerCount();
+            const int layer = std::clamp(m_PaintLayer, 0, layers - 1);
+            for (int z = z0; z <= z1; ++z)
+            {
+                for (int x = x0; x <= x1; ++x)
+                {
+                    const float k = falloff(static_cast<float>(x) * texel - half, static_cast<float>(z) * texel - half);
+                    if (k <= 0.0f)
+                    {
+                        continue;
+                    }
+                    const float amount = k * m_Strength * dt * 255.0f * 4.0f;
+                    const size_t t = static_cast<size_t>(z) * side + x;
+                    if (m_Brush == Brush::Holes)
+                    {
+                        const float hole = m_Source.holes[t] + (shift ? -amount : amount);
+                        m_Source.holes[t] = static_cast<uint8_t>(std::clamp(hole + 0.5f, 0.0f, 255.0f));
+                        continue;
+                    }
+                    // The layer up, the others down in proportion: the texel's sum stays 255.
+                    uint8_t* w = &m_Source.weights[t * layers];
+                    float others = 0.0f;
+                    for (int l = 0; l < layers; ++l)
+                    {
+                        others += l == layer ? 0.0f : w[l];
+                    }
+                    const float mine = std::min(255.0f, static_cast<float>(w[layer]) + amount);
+                    const float scale = others > 0.0f ? (255.0f - mine) / others : 0.0f;
+                    for (int l = 0; l < layers; ++l)
+                    {
+                        w[l] = l == layer ? static_cast<uint8_t>(mine + 0.5f)
+                                          : static_cast<uint8_t>(std::clamp(w[l] * scale + 0.5f, 0.0f, 255.0f));
+                    }
+                }
+            }
+            if (m_Brush == Brush::Paint)
+            {
+                Recolour();
+            }
+            return;
+        }
+
+        // The heights.
+        const int n = m_Source.resolution;
+        const float step = m_Source.size / static_cast<float>(n - 1);
+        const int x0 = std::max(0, static_cast<int>((hit.x - r + half) / step));
+        const int x1 = std::min(n - 1, static_cast<int>((hit.x + r + half) / step) + 1);
+        const int z0 = std::max(0, static_cast<int>((hit.z - r + half) / step));
+        const int z1 = std::min(n - 1, static_cast<int>((hit.z + r + half) / step) + 1);
+        std::vector<uint16_t>& h = m_Source.heights;
+        const std::vector<uint16_t> before(h.begin(), h.end());
+        const auto at = [&](int x, int z)
+        {
+            return static_cast<float>(
+                before[static_cast<size_t>(std::clamp(z, 0, n - 1)) * n + std::clamp(x, 0, n - 1)]);
+        };
+        for (int z = z0; z <= z1; ++z)
+        {
+            for (int x = x0; x <= x1; ++x)
+            {
+                const float k = falloff(static_cast<float>(x) * step - half, static_cast<float>(z) * step - half);
+                if (k <= 0.0f)
+                {
+                    continue;
+                }
+                const float now = at(x, z);
+                float next = now;
+                switch (m_Brush)
+                {
+                    case Brush::Raise:
+                        next = now + (shift ? -1.0f : 1.0f) * k * m_Strength * dt * 65535.0f * 0.35f;
+                        break;
+                    case Brush::Smooth:
+                    {
+                        const float mean =
+                            (at(x - 1, z) + at(x + 1, z) + at(x, z - 1) + at(x, z + 1) + at(x - 1, z - 1) +
+                             at(x + 1, z + 1) + at(x - 1, z + 1) + at(x + 1, z - 1) + now) /
+                            9.0f;
+                        next = now + (mean - now) * std::min(1.0f, k * m_Strength * dt * 12.0f);
+                        break;
+                    }
+                    case Brush::Flatten:
+                        next = now + (m_FlattenLevel * 65535.0f - now) * std::min(1.0f, k * m_Strength * dt * 8.0f);
+                        break;
+                    default: break;
+                }
+                h[static_cast<size_t>(z) * n + x] = static_cast<uint16_t>(std::clamp(next + 0.5f, 0.0f, 65535.0f));
+            }
+        }
+        // The stroke's mesh: its heights, and the corners' places and normals
+        // a corner round them.
+        const float scale = m_Source.height / 65535.0f;
+        for (int z = std::max(0, z0 - 1); z <= std::min(n - 1, z1 + 1); ++z)
+        {
+            for (int x = std::max(0, x0 - 1); x <= std::min(n - 1, x1 + 1); ++x)
+            {
+                m_LiveHeights.heights[static_cast<size_t>(z) * n + x] =
+                    static_cast<float>(h[static_cast<size_t>(z) * n + x]) * scale;
+            }
+        }
+        for (int z = std::max(0, z0 - 1); z <= std::min(n - 1, z1 + 1); ++z)
+        {
+            for (int x = std::max(0, x0 - 1); x <= std::min(n - 1, x1 + 1); ++x)
+            {
+                Deki3D::VertexPNTC& v = m_LiveMesh.vertices[static_cast<size_t>(z) * n + x];
+                v.position.y = m_LiveHeights.At(x, z);
+                const float hx = m_LiveHeights.At(x + 1, z) - m_LiveHeights.At(x - 1, z);
+                const float hz = m_LiveHeights.At(x, z + 1) - m_LiveHeights.At(x, z - 1);
+                Deki::Vector3 normal(-hx, 2.0f * step, -hz);
+                normal.Normalize();
+                v.normal = normal;
+            }
+        }
+    }
+
     /// Reads the file at `relative` unless it is the one read last and has
     /// not changed since.
     bool Load(const std::string& projectPath, const std::string& relative)
@@ -423,6 +919,7 @@ private:
         m_Written = written;
         m_Edit = m_Source;
         m_Error.clear();
+        HeightsFromSamples(m_Source.heights.data(), m_Source.resolution, m_Source.size, m_Source.height, m_Heights);
         return true;
     }
 
@@ -621,6 +1118,23 @@ private:
     TerrainSource m_Edit;  // the fields being edited, applied by their buttons
     std::string m_Error;
     AssetPicker m_Picker;
+    TerrainHeights m_Heights;  // m_Source's, for finding the ground under the mouse
+
+    // The brushes.
+    TerrainComponent* m_Component = nullptr;  // the one the Inspector shows
+    Brush m_Brush = Brush::None;
+    float m_BrushSize = 8.0f;
+    float m_Strength = 0.5f;
+    float m_FlattenLevel = 0.3f;
+    int m_PaintLayer = 0;
+    // A stroke: the file as it was, and the ground as it goes.
+    bool m_Stroking = false;
+    bool m_Stroked = false;
+    std::vector<uint8_t> m_StrokeBefore;
+    TerrainHeights m_LiveHeights;
+    TerrainMesh m_LiveMesh;
+    float m_Colours[kMaxTerrainLayers][3] = {};
+    std::string m_ColoursFor;  // the layers' photos the colours are of
 };
 
 REGISTER_EDITOR(TerrainCustomEditor)

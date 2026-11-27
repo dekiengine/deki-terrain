@@ -22,8 +22,71 @@ uint8_t SpriteShift(int side)
 
 }  // namespace
 
+const TerrainMesh* TerrainComponent::Ground() const
+{
+    if (m_Editing)
+    {
+        return m_Editing;
+    }
+    return m_Asset ? &m_Asset->Mesh() : nullptr;
+}
+
+bool TerrainComponent::TakeGround(const TerrainMesh& ground)
+{
+    if (m_Pieces.Count() != ground.ChunkCount())
+    {
+        if (!m_Pieces.Allocate(ground.ChunkCount(), Deki::Memory::External) ||
+            !m_Levels.Allocate(ground.ChunkCount(), Deki::Memory::External) ||
+            !m_Order.Allocate(ground.ChunkCount(), Deki::Memory::External))
+        {
+            return false;
+        }
+    }
+    for (uint32_t c = 0; c < ground.ChunkCount(); ++c)
+    {
+        m_Pieces[c] = Deki3D::Submesh3D{};
+        m_Levels[c] = 0;
+        m_Order[c] = static_cast<uint16_t>(c);
+    }
+    m_Mesh = Deki3D::Mesh3D{};
+    m_Mesh.vertices = ground.vertices.Data();
+    m_Mesh.vertexCount = ground.VertexCount();
+    m_Mesh.layout = Deki3D::LayoutPNTC();
+    m_Mesh.indices = ground.indices.Data();
+    m_Mesh.indexCount = ground.IndexCount();
+    m_Mesh.indexBytes = 4;
+    m_Mesh.submeshes = m_Pieces.Data();
+    m_Mesh.submeshCount = static_cast<uint16_t>(ground.ChunkCount());
+    m_Mesh.boundsMin = ground.boundsMin;
+    m_Mesh.boundsMax = ground.boundsMax;
+    m_Mesh.revision = Deki3D::NextRevision();
+    return true;
+}
+
+#ifdef DEKI_EDITOR
+void TerrainComponent::ShowEditing(const TerrainMesh* ground)
+{
+    m_Editing = ground;
+    if (ground)
+    {
+        TakeGround(*ground);
+    }
+    else
+    {
+        // The asset again, as it is now.
+        m_Asset = nullptr;
+        m_AssetRevision = 0;
+        m_Mesh = Deki3D::Mesh3D{};
+    }
+}
+#endif
+
 void TerrainComponent::Refresh()
 {
+    if (m_Editing)
+    {
+        return;
+    }
     const TerrainAsset* asset = terrain.HasGuid() ? terrain.Get() : nullptr;
     if (asset && !asset->Valid())
     {
@@ -42,31 +105,10 @@ void TerrainComponent::Refresh()
     {
         return;
     }
-    const TerrainMesh& ground = asset->Mesh();
-    if (!m_Pieces.Allocate(ground.ChunkCount(), Deki::Memory::External) ||
-        !m_Levels.Allocate(ground.ChunkCount(), Deki::Memory::External) ||
-        !m_Order.Allocate(ground.ChunkCount(), Deki::Memory::External))
+    if (!TakeGround(asset->Mesh()))
     {
         m_Asset = nullptr;
-        return;
     }
-    for (uint32_t c = 0; c < ground.ChunkCount(); ++c)
-    {
-        m_Pieces[c] = Deki3D::Submesh3D{};
-        m_Levels[c] = 0;
-        m_Order[c] = static_cast<uint16_t>(c);
-    }
-    m_Mesh.vertices = ground.vertices.Data();
-    m_Mesh.vertexCount = ground.VertexCount();
-    m_Mesh.layout = Deki3D::LayoutPNTC();
-    m_Mesh.indices = ground.indices.Data();
-    m_Mesh.indexCount = ground.IndexCount();
-    m_Mesh.indexBytes = 4;
-    m_Mesh.submeshes = m_Pieces.Data();
-    m_Mesh.submeshCount = static_cast<uint16_t>(ground.ChunkCount());
-    m_Mesh.boundsMin = ground.boundsMin;
-    m_Mesh.boundsMax = ground.boundsMax;
-    m_Mesh.revision = Deki3D::NextRevision();
 }
 
 float TerrainComponent::HeightAt(float x, float z)
@@ -77,7 +119,7 @@ float TerrainComponent::HeightAt(float x, float z)
 
 void TerrainComponent::PointPieces()
 {
-    const TerrainMesh& ground = m_Asset->Mesh();
+    const TerrainMesh& ground = *Ground();
     for (uint32_t s = 0; s < ground.ChunkCount(); ++s)
     {
         const uint16_t c = m_Order[s];
@@ -90,7 +132,7 @@ void TerrainComponent::PointPieces()
 
 void TerrainComponent::OrderNearestFirst(const Deki::Vector3& eye)
 {
-    const TerrainMesh& ground = m_Asset->Mesh();
+    const TerrainMesh& ground = *Ground();
     // How far the eye is from each piece's box, squared: 0 inside it.
     const auto distance = [&](uint16_t c)
     {
@@ -107,11 +149,11 @@ void TerrainComponent::OrderNearestFirst(const Deki::Vector3& eye)
 const Deki3D::Mesh3D* TerrainComponent::ProvideMesh()
 {
     Refresh();
-    if (!m_Asset)
+    if (!Ground())
     {
         return nullptr;
     }
-    for (uint32_t c = 0; c < m_Asset->Mesh().ChunkCount(); ++c)
+    for (uint32_t c = 0; c < Ground()->ChunkCount(); ++c)
     {
         m_Levels[c] = 0;
     }
@@ -123,11 +165,11 @@ const Deki3D::Mesh3D* TerrainComponent::ProvideMeshSeen(const Deki3D::MeshView& 
 {
     (void)pixelsAcross;
     Refresh();
-    if (!m_Asset)
+    if (!Ground())
     {
         return nullptr;
     }
-    ChooseLevels(m_Asset->Mesh(), view.toClip, view.eye, view.pixelsAtOne, pixelError, m_Levels.Data());
+    ChooseLevels(*Ground(), view.toClip, view.eye, view.pixelsAtOne, pixelError, m_Levels.Data());
     OrderNearestFirst(view.eye);
     PointPieces();
     return &m_Mesh;
@@ -146,11 +188,11 @@ uint32_t TerrainComponent::DrawnTriangles() const
 uint32_t TerrainComponent::FinestTriangles() const
 {
     uint32_t triangles = 0;
-    if (m_Asset)
+    if (const TerrainMesh* ground = Ground())
     {
-        for (uint32_t c = 0; c < m_Asset->Mesh().ChunkCount(); ++c)
+        for (uint32_t c = 0; c < ground->ChunkCount(); ++c)
         {
-            triangles += m_Asset->Mesh().chunks[c].indexCount[0] / 3;
+            triangles += ground->chunks[c].indexCount[0] / 3;
         }
     }
     return triangles;
@@ -162,7 +204,9 @@ void TerrainComponent::RefreshTextures()
     {
         texture = nullptr;
     }
-    if (!m_Asset)
+    // While a brush works, the vertices' colours alone: the images are the
+    // terrain as it was.
+    if (!m_Asset || m_Editing)
     {
         return;
     }
@@ -209,7 +253,7 @@ const Deki3D::Material3D* TerrainComponent::ProvideMaterials(uint16_t& outCount)
 {
     Refresh();
     RefreshTextures();
-    outCount = m_Asset ? 1 : 0;
+    outCount = Ground() ? 1 : 0;
     return &m_Material;
 }
 

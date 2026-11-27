@@ -70,6 +70,14 @@ public:
     uint32_t DrawnTriangles() const;
     uint32_t FinestTriangles() const;
 
+#ifdef DEKI_EDITOR
+    /// While a brush works on the terrain: draws `ground` (the editor's,
+    /// kept alive by it) from its vertex colours, without the baked images,
+    /// and again as it changes each time this is called. Null goes back to
+    /// the terrain asset.
+    void ShowEditing(const TerrainMesh* ground);
+#endif
+
 private:
     static constexpr int kExtraTextures = 4;
 
@@ -85,8 +93,14 @@ private:
     /// the hills behind cost far less than when drawn first.
     void OrderNearestFirst(const Deki::Vector3& eye);
 
+    /// The ground drawn: the editor's while a brush works, else the asset's.
+    const TerrainMesh* Ground() const;
+    /// Points m_Mesh at `ground`'s buffers, its pieces at their finest.
+    bool TakeGround(const TerrainMesh& ground);
+
     const TerrainAsset* m_Asset = nullptr;
     uint32_t m_AssetRevision = 0;
+    const TerrainMesh* m_Editing = nullptr;
     Deki3D::Mesh3D m_Mesh;
     // One a piece, each pointed at the level it is drawn at.
     Deki::Buffer<Deki3D::Submesh3D> m_Pieces;

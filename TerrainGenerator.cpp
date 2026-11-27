@@ -478,14 +478,32 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             }
         }
     }
-    const auto holesIn = [&](int x, int z, int s)
+    // The holes in the cells from (x, z), `w` across and `h` down.
+    const auto holesInRect = [&](int x, int z, int w, int h)
     {
         if (!holes)
         {
             return 0;
         }
         const auto at = [&](int cx, int cz) { return holeSum[static_cast<size_t>(cz) * n + cx]; };
-        return at(x + s, z + s) - at(x, z + s) - at(x + s, z) + at(x, z);
+        return at(x + w, z + h) - at(x, z + h) - at(x + w, z) + at(x, z);
+    };
+    const auto holesIn = [&](int x, int z, int s) { return holesInRect(x, z, s, s); };
+    // Whether a piece's edge, the stretch from t to t + s along it, has
+    // ground inside it to hang a skirt from: not where its cells are all
+    // holes, or the skirt would stand in the way into the cave. Edges: 0 the
+    // near (z0), 1 the far (z1), 2 the left (x0), 3 the right (x1).
+    const auto skirted = [&](int edge, int x0, int z0, int t, int s)
+    {
+        const int x1 = x0 + chunkCells;
+        const int z1 = z0 + chunkCells;
+        switch (edge)
+        {
+            case 0: return holesInRect(x0 + t, z0, s, 1) < s;
+            case 1: return holesInRect(x0 + t, z1 - 1, s, 1) < s;
+            case 2: return holesInRect(x0, z0 + t, 1, s) < s;
+            default: return holesInRect(x1 - 1, z0 + t, 1, s) < s;
+        }
     };
     // The cells a coarse cell of `s` is drawn as: itself, none, or the finest
     // cells round a hole.
@@ -514,8 +532,19 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
     for (int level = 0; level < levels; ++level)
     {
         const int s = 1 << level;
-        const size_t cells = static_cast<size_t>(chunkCells >> level);
-        indexTotal += static_cast<size_t>(across) * across * cells * 4 * 6;  // skirts
+        for (int cz = 0; cz < across; ++cz)
+        {
+            for (int cx = 0; cx < across; ++cx)
+            {
+                for (int t = 0; t < chunkCells; t += s)
+                {
+                    for (int edge = 0; edge < 4; ++edge)
+                    {
+                        indexTotal += skirted(edge, cx * chunkCells, cz * chunkCells, t, s) ? 6 : 0;
+                    }
+                }
+            }
+        }
         for (int z = 0; z < cellsAcross; z += s)
         {
             for (int x = 0; x < cellsAcross; x += s)
@@ -624,9 +653,23 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
         }
     }
 
-    // The skirts: a corner below each one on a line between pieces, deeper
-    // than any level strays.
+    // The skirts: a corner below each one on a line between pieces, as deep
+    // as the pieces it hangs between stray at their coarsest, so no crack
+    // shows; and no deeper, for through a hole into a cave the ground's
+    // underside shows, and a skirt there would stand in it.
     const float skirtDepth = deepest + step;
+    const auto depthAt = [&](int x, int z)
+    {
+        float most = 0.0f;
+        for (int cz = std::max(0, (z - 1) / chunkCells); cz <= std::min(across - 1, z / chunkCells); ++cz)
+        {
+            for (int cx = std::max(0, (x - 1) / chunkCells); cx <= std::min(across - 1, x / chunkCells); ++cx)
+            {
+                most = std::max(most, out.chunks[static_cast<size_t>(cz) * across + cx].error[levels - 1]);
+            }
+        }
+        return most + step * 0.25f;
+    };
     size_t nextSkirt = gridCorners;
     for (int z = 0; z < n; ++z)
     {
@@ -638,7 +681,7 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             if (onLine)
             {
                 VertexPNTC skirt = out.vertices[i];
-                skirt.position.y -= skirtDepth;
+                skirt.position.y -= depthAt(x, z);
                 out.vertices[nextSkirt++] = skirt;
             }
         }
@@ -701,14 +744,26 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
                 {
                     // Along the near edge (z0), facing -z; the far edge (z1), +z;
                     // the left (x0), -x; the right (x1), +x.
-                    triangle(corner(x0 + t, z0), corner(x0 + t + s, z0), skirt(x0 + t, z0));
-                    triangle(corner(x0 + t + s, z0), skirt(x0 + t + s, z0), skirt(x0 + t, z0));
-                    triangle(corner(x0 + t, z1), skirt(x0 + t, z1), corner(x0 + t + s, z1));
-                    triangle(corner(x0 + t + s, z1), skirt(x0 + t, z1), skirt(x0 + t + s, z1));
-                    triangle(corner(x0, z0 + t), skirt(x0, z0 + t), corner(x0, z0 + t + s));
-                    triangle(corner(x0, z0 + t + s), skirt(x0, z0 + t), skirt(x0, z0 + t + s));
-                    triangle(corner(x1, z0 + t), corner(x1, z0 + t + s), skirt(x1, z0 + t));
-                    triangle(corner(x1, z0 + t + s), skirt(x1, z0 + t + s), skirt(x1, z0 + t));
+                    if (skirted(0, x0, z0, t, s))
+                    {
+                        triangle(corner(x0 + t, z0), corner(x0 + t + s, z0), skirt(x0 + t, z0));
+                        triangle(corner(x0 + t + s, z0), skirt(x0 + t + s, z0), skirt(x0 + t, z0));
+                    }
+                    if (skirted(1, x0, z0, t, s))
+                    {
+                        triangle(corner(x0 + t, z1), skirt(x0 + t, z1), corner(x0 + t + s, z1));
+                        triangle(corner(x0 + t + s, z1), skirt(x0 + t, z1), skirt(x0 + t + s, z1));
+                    }
+                    if (skirted(2, x0, z0, t, s))
+                    {
+                        triangle(corner(x0, z0 + t), skirt(x0, z0 + t), corner(x0, z0 + t + s));
+                        triangle(corner(x0, z0 + t + s), skirt(x0, z0 + t), skirt(x0, z0 + t + s));
+                    }
+                    if (skirted(3, x0, z0, t, s))
+                    {
+                        triangle(corner(x1, z0 + t), corner(x1, z0 + t + s), skirt(x1, z0 + t));
+                        triangle(corner(x1, z0 + t + s), skirt(x1, z0 + t + s), skirt(x1, z0 + t));
+                    }
                 }
                 chunk.indexCount[level] = static_cast<uint32_t>(k) - chunk.firstIndex[level];
             }
