@@ -1,0 +1,83 @@
+#pragma once
+
+// Editor-only translation unit (a firmware build compiles nothing from it).
+#ifdef DEKI_EDITOR
+
+// A terrain as the editor keeps it, in a .terrain file in the project: what
+// is authored, from which everything a game loads is baked (TerrainAsset.h).
+//
+//   heights   resolution x resolution samples, 0 to 65535 for 0 to the
+//             terrain's height: made by the generator, a heightmap or the
+//             brushes
+//   holes     a mask the weights' size, a byte a texel, 255 where the ground
+//             is left out: a way into a cave. Cells it covers wholly are cut
+//             from the mesh; its edge is cut finer by an alpha test
+//   layers    each a photo (a texture in the project) laid where it is
+//             painted; how a shader draws it (tiling, from the side on
+//             steep ground) is the shader's
+//   weights   how much of each layer lies where: a byte a layer a texel,
+//             painted or laid by rules
+//
+// It also keeps the generator's settings and the rules, so either can be run
+// again. Nothing of it reaches a game but through the bake.
+
+#include "../TerrainGenerator.h"
+#include "../TerrainTextures.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace DekiTerrain
+{
+
+class TerrainAsset;
+
+constexpr uint32_t kTerrainSourceVersion = 1;
+
+struct TerrainLayer
+{
+    std::string texture;  // the photo's GUID; empty for none
+
+    bool operator==(const TerrainLayer&) const = default;
+};
+
+struct TerrainSource
+{
+    int32_t resolution = 257;
+    float size = 240.0f;
+    float height = 40.0f;
+    bool bakeGrain = true;  // the base layers' grain, for a shader that reads it
+    std::vector<TerrainLayer> layers = std::vector<TerrainLayer>(4);
+    int32_t weightSide = 512;
+    std::vector<uint16_t> heights;  // resolution x resolution
+    std::vector<uint8_t> holes;     // weightSide x weightSide
+    std::vector<uint8_t> weights;   // weightSide x weightSide x layers
+    TerrainSpec generator;
+    PaintRules rules;
+
+    int32_t LayerCount() const { return static_cast<int32_t>(layers.size()); }
+    /// Heights, holes and weights of the right sizes: flat at `level` (0 to
+    /// 1 of the height), no holes, all first layer.
+    void Reset(float level);
+    bool Valid() const;
+};
+
+/// The file's bytes, and back. Decode says why it cannot read one.
+bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out);
+bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, std::string& error);
+
+/// Runs the generator (source.generator) over the source's resolution, size
+/// and height into its heights.
+bool GenerateTerrainHeights(TerrainSource& source);
+
+/// Lays the weights by source.rules over its heights.
+bool PaintTerrainByRules(TerrainSource& source);
+
+/// Bakes `source` into `out`, `photos` its layers' images in order (an
+/// invalid one leaves that layer grey and without grain).
+bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, TerrainAsset& out);
+
+}  // namespace DekiTerrain
+
+#endif  // DEKI_EDITOR

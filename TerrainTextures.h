@@ -1,23 +1,26 @@
 #pragma once
 
-// What the terrain shader (assets/shaders/terrain.shader) reads: the ground
-// map, made once from the ground, and the photos' grain, an image of its own
-// that the GPU tiles by itself (Material3D::shaderTextures).
+// What the terrain shader (assets/shaders/terrain.shader) reads, made when
+// the terrain is baked: the ground map and the layers' grain
+// (Material3D::shaderTextures).
 //
-// The ground map holds everything about the ground that does not change as
-// it is looked at, worked out here once rather than for every pixel of every
-// frame: its colour, where the grass, earth, rock and snow lie, its shade and
-// which way it faces. Far off that is the whole of the ground; close by the
-// shader adds the photos' grain over it.
+// A terrain has layers, each a photo laid where it is painted. The ground
+// map holds everything about the ground that does not change as it is
+// looked at, worked out once rather than for every pixel of every frame: the
+// colour all its layers mix to, its shade and which way it faces. Far off
+// that is the whole of the ground; close by the shader adds each layer's
+// grain over it, by how much of that layer lies there.
 //
-// The grain is each photo's brightness against its own average, a channel
-// each in one image: half way (128) is the photo's average, and the ground
-// map's colour already holds that average. One read gives every layer's
-// grain, which on a small GPU costs far less than a photo each, and far
-// off, where the mipmaps blur it to half way, it adds nothing, so the far
-// ground shows neither a seam nor the photos' repeats.
+// The first four layers are the base: their weights ride in the ground
+// map's spare channels and their grain is one image, a layer a channel, so
+// four layers cost what one does. The grain is each photo's brightness
+// against its own average: half way (128) is the photo's average, which the
+// ground map's colour already holds, and far off, where the mipmaps blur it
+// to half way, it adds nothing, so the far ground shows neither a seam nor
+// the photos' repeats.
 
 #include "DekiTerrainAPI.h"
+#include "TerrainGenerator.h"
 
 #include "deki-3d/Mesh3D.h"
 
@@ -28,21 +31,14 @@
 namespace DekiTerrain
 {
 
-/// The ground's layers, in the order of the grain's channels: red, green,
-/// blue and alpha.
-enum class GroundLayer : uint8_t
-{
-    Grass = 0,
-    Dirt = 1,
-    Rock = 2,
-    Snow = 3,
-};
-
-constexpr int kGroundLayers = 4;
+/// The layers whose weights and grain the ground map and one grain image
+/// carry, a channel each.
+constexpr int kBaseLayers = 4;
+/// The most layers a terrain has: their colours all reach the ground map.
+constexpr int kMaxTerrainLayers = 64;
 /// The ground map's two squares, side by side, this many texels a side: on
-/// the left the colour and the earth, on the right the normal, the rock and
-/// the snow. Texel i of a side is at i / (kGroundMapSide - 1) of the ground,
-/// as a corner's u is.
+/// the left the colour, on the right which way the ground faces. Texel i of
+/// a side is at i / (kGroundMapSide - 1) of the ground, as a corner's u is.
 constexpr int kGroundMapSide = 1024;
 constexpr int kGroundMapWidth = kGroundMapSide * 2;
 constexpr int kGroundMapHeight = kGroundMapSide;
@@ -77,10 +73,11 @@ struct GroundPhoto
 /// there is no memory for it.
 DEKI_TERRAIN_API bool BuildGroundPhoto(const GroundImage& photo, GroundPhoto& out);
 
-/// The four photos' grain in one RGBA8888 image, kGroundPhotoSide a side, a
-/// channel each in GroundLayer order. False, with a log line, when a photo
-/// has no grain yet or there is no memory for it.
-DEKI_TERRAIN_API bool BuildGroundGrain(const GroundPhoto (&photos)[kGroundLayers], Deki::Buffer<uint8_t>& out);
+/// The first kBaseLayers photos' grain in one RGBA8888 image,
+/// kGroundPhotoSide a side, a layer a channel. A layer past `count`, or a
+/// photo without grain, is half way: no grain. False, with a log line, when
+/// there is no memory for it.
+DEKI_TERRAIN_API bool BuildGroundGrain(const GroundPhoto* photos, int count, Deki::Buffer<uint8_t>& out);
 
 /// What the ground map is made from.
 struct GroundMapSpec
@@ -88,20 +85,55 @@ struct GroundMapSpec
     // TerrainMesh::surface: four bytes a corner, `surfaceResolution` to a side.
     const uint8_t* surface = nullptr;
     int32_t surfaceResolution = 0;
-    // TerrainSpec::size: the ground's side, in the object's units, which the
-    // patches of earth and the rock's ragged edge are sized against.
-    float size = 512.0f;
-    // More or less bare earth, -1 to 1 (0: a few patches).
-    float bareEarth = 0.0f;
-    // Each layer's photo's average (GroundPhoto::average), its colour far off.
-    float average[kGroundLayers][3] = {};
+    // How much of each layer lies where: `layerCount` bytes a texel, texel
+    // after texel, `weightSide` a side. Texel i of a side is at
+    // i / (weightSide - 1) of the ground. A texel's layers are read as their
+    // shares of its sum; one with none is the first layer.
+    const uint8_t* weights = nullptr;
+    int32_t weightSide = 0;
+    int32_t layerCount = 1;
+    // Each layer's photo's average (GroundPhoto::average), its colour far
+    // off; layerCount of them.
+    const float (*average)[3] = nullptr;
 };
 
 /// The ground map, RGBA8888, kGroundMapWidth by kGroundMapHeight. On the left
-/// the ground's colour times its shade (over kGroundShadeRange) and how much
-/// of it is earth; on the right its normal's x and z (-1 to 1 as 0 to 255),
-/// and how much of it is rock and snow. Grass is what is left. False, with a
-/// log line, when there is no surface or no memory for it.
+/// the colour every layer mixes to times the ground's shade (over
+/// kGroundShadeRange), and layer 1's share; on the right the ground's
+/// normal's x and z (-1 to 1 as 0 to 255), and layers 2 and 3's shares.
+/// Layer 0 is the rest. False, with a log line, when there is no surface, no
+/// weights or no memory for it.
 DEKI_TERRAIN_API bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out);
+
+/// `mesh`'s corners coloured as the ground map's left half, for drawing
+/// without the terrain shader.
+DEKI_TERRAIN_API void ColourTerrainMesh(const GroundMapSpec& spec, TerrainMesh& mesh);
+
+/// Where layers lie by the lie of the ground, as the generator's ground was
+/// coloured: a ground layer everywhere, patches of earth through it, rock
+/// where it is steep, with a ragged edge, snow up high and sand at the shore.
+/// Each says the layer it lays; -1 for none.
+struct PaintRules
+{
+    int32_t seed = 7;
+    float snowLine = 0.62f;  // of the height, where snow lies above; 0: none
+    float shoreLine = 0.0f;  // of the height, where sand lies below; 0: none
+    float bareEarth = 0.0f;  // more or less earth, -1 to 1
+    int8_t ground = 0;
+    int8_t earth = 1;
+    int8_t rock = 2;
+    int8_t snow = 3;
+    int8_t sand = -1;  // none: sand is earth
+
+    bool operator==(const PaintRules&) const = default;
+};
+
+/// Weights as GroundMapSpec has them, `layerCount` a texel and `side` a
+/// side, laid by `rules` over `heights` (0 to `height`) and `mesh`'s surface.
+/// A rule whose layer is missing or past the count lays its share on the
+/// ground layer. False when there is no memory for them.
+DEKI_TERRAIN_API bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float height,
+                                   const TerrainMesh& mesh, int32_t layerCount, int32_t side,
+                                   Deki::Buffer<uint8_t>& out);
 
 }  // namespace DekiTerrain

@@ -6,6 +6,19 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Added
+- **Made in the editor, baked for the game.** A `.terrain` file holds the
+  heights, holes, layers and painted weights; the Terrain's Inspector edits
+  it (New terrain, Ground, Layers, Generator, Paint By Rules), each change an
+  Undo step, and the editor bakes it into the asset cache and per target at
+  export. A game only loads it: nothing is made when a scene starts.
+- **Layers, not grass, earth, rock and snow.** Up to 64, each a photo. Every
+  layer's colour reaches the ground map; the first four are the base, their
+  shares in its spare channels and their grain one image.
+- **Any shader.** The terrain hands a shader the ground map, the grain and
+  four textures of its own (documented in the README); terrain.shader is one
+  way to draw it, its side-projected layers chosen by `uParams.y`.
+- **Holes**, cut from the mesh, keeping their shape at every level of detail.
+- **`terrain_create`**, a tool that makes a `.terrain` file.
 - **Terrain.** A component that makes ground from a few numbers and gives it
   to the Mesh on the same object to draw: ridged ranges bent by domain
   warping over rolling hills, worn by droplet erosion.

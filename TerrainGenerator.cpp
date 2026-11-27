@@ -415,7 +415,24 @@ int32_t ChunkedResolution(int32_t resolution)
     return n;
 }
 
-bool BuildTerrainMesh(const TerrainSpec& spec, const TerrainHeights& heights, TerrainMesh& out)
+bool HeightsFromSamples(const uint16_t* samples, int32_t resolution, float size, float height, TerrainHeights& out)
+{
+    if (!samples || resolution < 2 ||
+        !out.heights.Allocate(static_cast<size_t>(resolution) * resolution, Deki::Memory::External))
+    {
+        return false;
+    }
+    out.resolution = resolution;
+    out.size = size;
+    const float scale = height / 65535.0f;
+    for (size_t i = 0; i < out.heights.Count(); ++i)
+    {
+        out.heights[i] = static_cast<float>(samples[i]) * scale;
+    }
+    return true;
+}
+
+bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uint8_t* holes)
 {
     const int n = heights.resolution;
     if (n < 33 || ((n - 1) & (n - 2)) != 0)
@@ -436,11 +453,76 @@ bool BuildTerrainMesh(const TerrainSpec& spec, const TerrainHeights& heights, Te
     const size_t gridCorners = static_cast<size_t>(n) * n;
     const size_t skirtCorners =
         static_cast<size_t>(borderLines) * n * 2 - static_cast<size_t>(borderLines) * borderLines;
+    // The holes summed, so the holes in any square of cells are four reads.
+    const int cellsAcross = n - 1;
+    Deki::Buffer<int32_t> holeSum;
+    if (holes)
+    {
+        if (!holeSum.Allocate(static_cast<size_t>(n) * n, Deki::Memory::External))
+        {
+            DEKI_LOG_ERROR("deki-terrain: no room for a mesh of %d x %d corners", n, n);
+            return false;
+        }
+        for (int z = 0; z <= cellsAcross; ++z)
+        {
+            for (int x = 0; x <= cellsAcross; ++x)
+            {
+                int32_t sum = 0;
+                if (x > 0 && z > 0)
+                {
+                    sum = (holes[static_cast<size_t>(z - 1) * cellsAcross + (x - 1)] ? 1 : 0) +
+                          holeSum[static_cast<size_t>(z - 1) * n + x] + holeSum[static_cast<size_t>(z) * n + x - 1] -
+                          holeSum[static_cast<size_t>(z - 1) * n + x - 1];
+                }
+                holeSum[static_cast<size_t>(z) * n + x] = sum;
+            }
+        }
+    }
+    const auto holesIn = [&](int x, int z, int s)
+    {
+        if (!holes)
+        {
+            return 0;
+        }
+        const auto at = [&](int cx, int cz) { return holeSum[static_cast<size_t>(cz) * n + cx]; };
+        return at(x + s, z + s) - at(x, z + s) - at(x + s, z) + at(x, z);
+    };
+    // The cells a coarse cell of `s` is drawn as: itself, none, or the finest
+    // cells round a hole.
+    const auto cellsOf = [&](int x, int z, int s, auto&& quad)
+    {
+        const int in = holesIn(x, z, s);
+        if (in == 0)
+        {
+            quad(x, z, s);
+        }
+        else if (in < s * s)
+        {
+            for (int fz = z; fz < z + s; ++fz)
+            {
+                for (int fx = x; fx < x + s; ++fx)
+                {
+                    if (!holes[static_cast<size_t>(fz) * cellsAcross + fx])
+                    {
+                        quad(fx, fz, 1);
+                    }
+                }
+            }
+        }
+    };
     size_t indexTotal = 0;
     for (int level = 0; level < levels; ++level)
     {
+        const int s = 1 << level;
         const size_t cells = static_cast<size_t>(chunkCells >> level);
-        indexTotal += static_cast<size_t>(across) * across * (cells * cells * 6 + cells * 4 * 6);
+        indexTotal += static_cast<size_t>(across) * across * cells * 4 * 6;  // skirts
+        for (int z = 0; z < cellsAcross; z += s)
+        {
+            for (int x = 0; x < cellsAcross; x += s)
+            {
+                cellsOf(x, z, s, [&](int, int, int) { indexTotal += 6; });
+            }
+        }
     }
     Deki::Buffer<int32_t> skirtOf;
     if (!out.vertices.Allocate(gridCorners + skirtCorners, Deki::Memory::External) ||
@@ -459,7 +541,6 @@ bool BuildTerrainMesh(const TerrainSpec& spec, const TerrainHeights& heights, Te
 
     const float step = heights.size / static_cast<float>(n - 1);
     const float half = heights.size * 0.5f;
-    const float height = std::max(spec.height, 1e-3f);
     Vector3 low(1e30f, 1e30f, 1e30f);
     Vector3 high(-1e30f, -1e30f, -1e30f);
 
@@ -473,36 +554,8 @@ bool BuildTerrainMesh(const TerrainSpec& spec, const TerrainHeights& heights, Te
             Vector3 normal(-hx, 2.0f * step, -hz);
             normal.Normalize();
 
-            // What the ground is here: steep is rock, high is snow, low is sand,
-            // the rest grass; edged with noise, so no border is a straight line.
             const float wx = static_cast<float>(x) * step;
             const float wz = static_cast<float>(z) * step;
-            const float broad = Perlin(wx / 60.0f, wz / 60.0f, spec.seed + 900) * 0.5f + 0.5f;
-            const float fine = Perlin(wx / 9.0f, wz / 9.0f, spec.seed + 901) * 0.5f + 0.5f;
-            const float slope = 1.0f - normal.y;
-            const float level = y / height;
-            const float rock = Smooth(0.22f, 0.38f, slope + (fine - 0.5f) * 0.12f);
-            const float snow = spec.snowLine > 0.0f
-                                   ? Smooth(spec.snowLine, spec.snowLine + 0.06f, level + (broad - 0.5f) * 0.1f) *
-                                         (1.0f - Smooth(0.42f, 0.62f, slope))
-                                   : 0.0f;
-            const float sand = spec.shoreLine > 0.0f ? 1.0f - Smooth(spec.shoreLine, spec.shoreLine + 0.02f,
-                                                                     level + (fine - 0.5f) * 0.01f)
-                                                     : 0.0f;
-            // Grass in patches, some lighter and yellower.
-            const float patch = Smooth(0.35f, 0.75f, broad * 0.6f + fine * 0.4f);
-            float r = spec.grass.r * (0.88f + 0.3f * patch);
-            float g = spec.grass.g * (0.94f + 0.14f * patch);
-            float b = spec.grass.b * (0.95f - 0.1f * patch);
-            const auto blend = [&](const TerrainColor& c, float k, float shade)
-            {
-                r += (c.r * shade - r) * k;
-                g += (c.g * shade - g) * k;
-                b += (c.b * shade - b) * k;
-            };
-            blend(spec.sand, sand * (1.0f - rock), 1.0f);
-            blend(spec.rock, rock, 0.8f + 0.4f * fine);
-            blend(spec.snow, snow, 1.0f);
 
             // Hollows darker, ridges lighter: the heights round it against its own.
             const float near4 =
@@ -521,14 +574,14 @@ bool BuildTerrainMesh(const TerrainSpec& spec, const TerrainHeights& heights, Te
             // shader reads the surface.
             vertex.u = static_cast<float>(x) / static_cast<float>(n - 1);
             vertex.v = static_cast<float>(z) / static_cast<float>(n - 1);
-            vertex.color = Packed(r * shade, g * shade, b * shade);
+            vertex.color = Packed(255.0f * shade, 255.0f * shade, 255.0f * shade);
 
             const auto byte = [](float v) { return static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f)); };
             uint8_t* surface = out.surface.Data() + i * 4;
             surface[0] = byte(normal.x * 0.5f + 0.5f);
             surface[1] = byte(normal.z * 0.5f + 0.5f);
             surface[2] = byte(shade / kShadeRange);
-            surface[3] = byte((snow - sand) * 0.5f + 0.5f);
+            surface[3] = 255;
 
             low = Vector3(std::min(low.x, vertex.position.x), std::min(low.y, y), std::min(low.z, vertex.position.z));
             high =
@@ -617,26 +670,30 @@ bool BuildTerrainMesh(const TerrainSpec& spec, const TerrainHeights& heights, Te
                 const int x1 = x0 + chunkCells;
                 const int z1 = z0 + chunkCells;
                 chunk.firstIndex[level] = static_cast<uint32_t>(k);
+                const auto quad = [&](int x, int z, int q)
+                {
+                    const uint32_t a = corner(x, z);
+                    const uint32_t b = corner(x + q, z);
+                    const uint32_t c = corner(x, z + q);
+                    const uint32_t d = corner(x + q, z + q);
+                    const float acDiagonal = std::fabs(heights.At(x, z) - heights.At(x + q, z + q));
+                    const float bdDiagonal = std::fabs(heights.At(x + q, z) - heights.At(x, z + q));
+                    if (acDiagonal < bdDiagonal)
+                    {
+                        triangle(a, c, d);
+                        triangle(a, d, b);
+                    }
+                    else
+                    {
+                        triangle(a, c, b);
+                        triangle(b, c, d);
+                    }
+                };
                 for (int z = z0; z < z1; z += s)
                 {
                     for (int x = x0; x < x1; x += s)
                     {
-                        const uint32_t a = corner(x, z);
-                        const uint32_t b = corner(x + s, z);
-                        const uint32_t c = corner(x, z + s);
-                        const uint32_t d = corner(x + s, z + s);
-                        const float acDiagonal = std::fabs(heights.At(x, z) - heights.At(x + s, z + s));
-                        const float bdDiagonal = std::fabs(heights.At(x + s, z) - heights.At(x, z + s));
-                        if (acDiagonal < bdDiagonal)
-                        {
-                            triangle(a, c, d);
-                            triangle(a, d, b);
-                        }
-                        else
-                        {
-                            triangle(a, c, b);
-                            triangle(b, c, d);
-                        }
+                        cellsOf(x, z, s, quad);
                     }
                 }
                 chunk.groundCount[level] = static_cast<uint32_t>(k) - chunk.firstIndex[level];

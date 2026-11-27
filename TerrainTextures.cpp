@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace DekiTerrain
 {
@@ -203,35 +204,104 @@ bool BuildGroundPhoto(const GroundImage& photo, GroundPhoto& out)
     return true;
 }
 
-bool BuildGroundGrain(const GroundPhoto (&photos)[kGroundLayers], Deki::Buffer<uint8_t>& out)
+bool BuildGroundGrain(const GroundPhoto* photos, int count, Deki::Buffer<uint8_t>& out)
 {
     constexpr size_t kTexels = static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide;
-    for (const GroundPhoto& photo : photos)
-    {
-        if (photo.grain.Count() != kTexels)
-        {
-            return false;
-        }
-    }
     if (!out.Allocate(kTexels * 4, Deki::Memory::External))
     {
         DEKI_LOG_ERROR("deki-terrain: no room for the ground's grain, %d x %d", kGroundPhotoSide, kGroundPhotoSide);
         return false;
     }
-    uint8_t* texels = out.Data();
-    for (size_t i = 0; i < kTexels; ++i)
+    std::memset(out.Data(), 128, out.Count());
+    for (int layer = 0; layer < std::min(count, kBaseLayers); ++layer)
     {
-        for (int layer = 0; layer < kGroundLayers; ++layer)
+        if (!photos || photos[layer].grain.Count() != kTexels)
         {
-            texels[i * 4 + layer] = photos[layer].grain[i];
+            continue;
+        }
+        for (size_t i = 0; i < kTexels; ++i)
+        {
+            out[i * 4 + layer] = photos[layer].grain[i];
         }
     }
     return true;
 }
 
+namespace
+{
+
+/// The surface between its corners at (u, v), 0 to 1 across the ground:
+/// normal x and z (-1 to 1) and shade (0 to kGroundShadeRange).
+void SurfaceAt(const uint8_t* surface, int n, float u, float v, float& nx, float& nz, float& shade)
+{
+    const float sx = u * static_cast<float>(n - 1);
+    const float sy = v * static_cast<float>(n - 1);
+    const int x0 = std::clamp(static_cast<int>(sx), 0, n - 2);
+    const int y0 = std::clamp(static_cast<int>(sy), 0, n - 2);
+    const float fx = sx - static_cast<float>(x0);
+    const float fy = sy - static_cast<float>(y0);
+    const uint8_t* a = surface + (static_cast<size_t>(y0) * n + x0) * 4;
+    const uint8_t* b = a + 4;
+    const uint8_t* c = a + static_cast<size_t>(n) * 4;
+    const uint8_t* d = c + 4;
+    float s[3];
+    for (int ch = 0; ch < 3; ++ch)
+    {
+        const float top = a[ch] + (b[ch] - a[ch]) * fx;
+        const float bottom = c[ch] + (d[ch] - c[ch]) * fx;
+        s[ch] = (top + (bottom - top) * fy) / 255.0f;
+    }
+    nx = s[0] * 2.0f - 1.0f;
+    nz = s[1] * 2.0f - 1.0f;
+    shade = s[2] * kGroundShadeRange;
+}
+
+/// Every layer's share at (u, v), between the weights' texels, adding up to
+/// 1 (the first layer's alone where none has any).
+void SharesAt(const GroundMapSpec& spec, float u, float v, float* share)
+{
+    const int side = spec.weightSide;
+    const int layers = spec.layerCount;
+    const float sx = u * static_cast<float>(side - 1);
+    const float sy = v * static_cast<float>(side - 1);
+    const int x0 = std::clamp(static_cast<int>(sx), 0, side - 2);
+    const int y0 = std::clamp(static_cast<int>(sy), 0, side - 2);
+    const float fx = sx - static_cast<float>(x0);
+    const float fy = sy - static_cast<float>(y0);
+    const uint8_t* a = spec.weights + (static_cast<size_t>(y0) * side + x0) * layers;
+    const uint8_t* b = a + layers;
+    const uint8_t* c = a + static_cast<size_t>(side) * layers;
+    const uint8_t* d = c + layers;
+    float sum = 0.0f;
+    for (int layer = 0; layer < layers; ++layer)
+    {
+        const float top = a[layer] + (b[layer] - a[layer]) * fx;
+        const float bottom = c[layer] + (d[layer] - c[layer]) * fx;
+        share[layer] = top + (bottom - top) * fy;
+        sum += share[layer];
+    }
+    if (sum <= 0.0f)
+    {
+        share[0] = 1.0f;
+        return;
+    }
+    for (int layer = 0; layer < layers; ++layer)
+    {
+        share[layer] /= sum;
+    }
+}
+
+bool MapReady(const GroundMapSpec& spec)
+{
+    return spec.surface && spec.surfaceResolution >= 2 && spec.weights && spec.weightSide >= 2 &&
+           spec.layerCount >= 1 && spec.layerCount <= kMaxTerrainLayers && spec.average;
+}
+
+}  // namespace
+
 bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
 {
-    if (!spec.surface || spec.surfaceResolution < 2)
+    if (!MapReady(spec))
     {
         return false;
     }
@@ -240,77 +310,144 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
         DEKI_LOG_ERROR("deki-terrain: no room for the ground's %d x %d map", kGroundMapWidth, kGroundMapHeight);
         return false;
     }
-    const int n = spec.surfaceResolution;
-    const float scale = static_cast<float>(n - 1) / static_cast<float>(kGroundMapSide - 1);
-    const float* grassAverage = spec.average[static_cast<int>(GroundLayer::Grass)];
-    const float* dirtAverage = spec.average[static_cast<int>(GroundLayer::Dirt)];
-    const float* rockAverage = spec.average[static_cast<int>(GroundLayer::Rock)];
-    const float* snowAverage = spec.average[static_cast<int>(GroundLayer::Snow)];
+    const float last = static_cast<float>(kGroundMapSide - 1);
     uint8_t* map = out.Data();
+    float share[kMaxTerrainLayers] = {};
     for (int y = 0; y < kGroundMapSide; ++y)
     {
-        // The surface between its corners.
-        const float sy = static_cast<float>(y) * scale;
-        const int y0 = std::min(static_cast<int>(sy), n - 2);
-        const float fy = sy - static_cast<float>(y0);
-        const float wz = (static_cast<float>(y) / static_cast<float>(kGroundMapSide - 1) - 0.5f) * spec.size;
+        const float v = static_cast<float>(y) / last;
         for (int x = 0; x < kGroundMapSide; ++x)
         {
-            const float sx = static_cast<float>(x) * scale;
-            const int x0 = std::min(static_cast<int>(sx), n - 2);
-            const float fx = sx - static_cast<float>(x0);
-            const uint8_t* a = spec.surface + (static_cast<size_t>(y0) * n + x0) * 4;
-            const uint8_t* b = a + 4;
-            const uint8_t* c = a + static_cast<size_t>(n) * 4;
-            const uint8_t* d = c + 4;
-            float surface[4];
-            for (int ch = 0; ch < 4; ++ch)
-            {
-                const float top = a[ch] + (b[ch] - a[ch]) * fx;
-                const float bottom = c[ch] + (d[ch] - c[ch]) * fx;
-                surface[ch] = (top + (bottom - top) * fy) / 255.0f;
-            }
-            const float nx = surface[0] * 2.0f - 1.0f;
-            const float nz = surface[1] * 2.0f - 1.0f;
-            const float ny = std::sqrt(std::max(1.0f - nx * nx - nz * nz, 0.0f));
-            const float shade = surface[2] * kGroundShadeRange;
-            const float snowLessSand = surface[3] * 2.0f - 1.0f;
-
-            // What the ground is here: rock where it is steep, with a ragged
-            // edge; patches of earth; snow up high and sand at the shore.
-            const float wx = (static_cast<float>(x) / static_cast<float>(kGroundMapSide - 1) - 0.5f) * spec.size;
-            const float broad = Noise(wx / 31.0f, wz / 31.0f);
-            const float fine = Noise(wx / 7.0f, wz / 7.0f);
-            const float rock = SmoothStep(0.22f, 0.38f, (1.0f - ny) + (fine - 0.5f) * 0.12f);
-            const float snow = std::clamp(snowLessSand, 0.0f, 1.0f);
-            const float sand = std::clamp(-snowLessSand, 0.0f, 1.0f);
-            const float earth =
-                SmoothStep(0.62f, 0.8f, broad * 0.65f + fine * 0.35f + spec.bareEarth * 0.3f) * (1.0f - rock);
-            const float bare = std::clamp(earth + sand, 0.0f, 1.0f);
-            // Each layer's share: earth over grass, rock over both, snow over all.
-            const float grassShare = (1.0f - bare) * (1.0f - rock) * (1.0f - snow);
-            const float dirtShare = bare * (1.0f - rock) * (1.0f - snow);
-            const float rockShare = rock * (1.0f - snow);
-            const float snowShare = snow;
-
-            // Grass lighter and yellower in patches; earth paler as sand; snow
-            // a little grey, so lit snow is not white paper.
-            const float grassTint[3] = { 0.9f + 0.22f * broad, 0.95f + 0.13f * broad, 1.0f - 0.14f * broad };
-            const float sandTint[3] = { 1.0f + 0.35f * sand, 1.0f + 0.22f * sand, 1.0f - 0.05f * sand };
+            const float u = static_cast<float>(x) / last;
+            float nx = 0.0f, nz = 0.0f, shade = 1.0f;
+            SurfaceAt(spec.surface, spec.surfaceResolution, u, v, nx, nz, shade);
+            SharesAt(spec, u, v, share);
             uint8_t* colour = map + (static_cast<size_t>(y) * kGroundMapWidth + x) * 4;
             for (int ch = 0; ch < 3; ++ch)
             {
-                const float albedo = grassShare * grassAverage[ch] * grassTint[ch] +
-                                     dirtShare * dirtAverage[ch] * sandTint[ch] + rockShare * rockAverage[ch] +
-                                     snowShare * snowAverage[ch] * 0.82f;
+                float albedo = 0.0f;
+                for (int layer = 0; layer < spec.layerCount; ++layer)
+                {
+                    albedo += share[layer] * spec.average[layer][ch];
+                }
                 colour[ch] = Byte(albedo * shade / kGroundShadeRange);
             }
-            colour[3] = Byte(dirtShare);
+            const auto base = [&](int layer) { return layer < spec.layerCount ? Byte(share[layer]) : uint8_t{ 0 }; };
+            colour[3] = base(1);
             uint8_t* lies = colour + kGroundMapSide * 4;
-            lies[0] = Byte(surface[0]);
-            lies[1] = Byte(surface[1]);
-            lies[2] = Byte(rockShare);
-            lies[3] = Byte(snowShare);
+            lies[0] = Byte(nx * 0.5f + 0.5f);
+            lies[1] = Byte(nz * 0.5f + 0.5f);
+            lies[2] = base(2);
+            lies[3] = base(3);
+        }
+    }
+    return true;
+}
+
+void ColourTerrainMesh(const GroundMapSpec& spec, TerrainMesh& mesh)
+{
+    if (!MapReady(spec) || mesh.resolution < 2)
+    {
+        return;
+    }
+    const int n = mesh.resolution;
+    const float last = static_cast<float>(n - 1);
+    float share[kMaxTerrainLayers] = {};
+    for (int z = 0; z < n; ++z)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            const size_t i = static_cast<size_t>(z) * n + x;
+            const float shade = static_cast<float>(mesh.surface[i * 4 + 2]) / 255.0f * kGroundShadeRange;
+            SharesAt(spec, static_cast<float>(x) / last, static_cast<float>(z) / last, share);
+            uint32_t channel[3];
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                float albedo = 0.0f;
+                for (int layer = 0; layer < spec.layerCount; ++layer)
+                {
+                    albedo += share[layer] * spec.average[layer][ch];
+                }
+                channel[ch] = Byte(albedo * shade);
+            }
+            mesh.vertices[i].color = 0xFF000000u | (channel[2] << 16) | (channel[1] << 8) | channel[0];
+        }
+    }
+    // A skirt hangs below its corner, coloured as it is.
+    for (size_t i = static_cast<size_t>(n) * n; i < mesh.vertices.Count(); ++i)
+    {
+        const Deki3D::VertexPNTC& skirt = mesh.vertices[i];
+        const int x = std::clamp(static_cast<int>(std::lround(skirt.u * last)), 0, n - 1);
+        const int z = std::clamp(static_cast<int>(std::lround(skirt.v * last)), 0, n - 1);
+        mesh.vertices[i].color = mesh.vertices[static_cast<size_t>(z) * n + x].color;
+    }
+}
+
+bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float height, const TerrainMesh& mesh,
+                  int32_t layerCount, int32_t side, Deki::Buffer<uint8_t>& out)
+{
+    if (side < 2 || layerCount < 1 || layerCount > kMaxTerrainLayers || heights.resolution < 2 || mesh.resolution < 2 ||
+        mesh.surface.Count() == 0)
+    {
+        return false;
+    }
+    if (!out.Allocate(static_cast<size_t>(side) * side * layerCount, Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room for the ground's weights, %d x %d", side, side);
+        return false;
+    }
+    std::memset(out.Data(), 0, out.Count());
+    const float last = static_cast<float>(side - 1);
+    const float size = heights.size;
+    const float level = std::max(height, 1e-3f);
+    const float offset = static_cast<float>(rules.seed % 1000) * 7.31f;
+    for (int y = 0; y < side; ++y)
+    {
+        const float v = static_cast<float>(y) / last;
+        for (int x = 0; x < side; ++x)
+        {
+            const float u = static_cast<float>(x) / last;
+            float nx = 0.0f, nz = 0.0f, shade = 1.0f;
+            SurfaceAt(mesh.surface.Data(), mesh.resolution, u, v, nx, nz, shade);
+            const float ny = std::sqrt(std::max(1.0f - nx * nx - nz * nz, 0.0f));
+            const float wx = (u - 0.5f) * size;
+            const float wz = (v - 0.5f) * size;
+            const float here = heights.Sample(wx, wz) / level;
+            const float slope = 1.0f - ny;
+            const float broad = Noise(wx / 31.0f + offset, wz / 31.0f);
+            const float fine = Noise(wx / 7.0f + offset, wz / 7.0f);
+
+            const float rock = SmoothStep(0.22f, 0.38f, slope + (fine - 0.5f) * 0.12f);
+            const float snow = rules.snowLine > 0.0f
+                                   ? SmoothStep(rules.snowLine, rules.snowLine + 0.06f, here + (broad - 0.5f) * 0.1f) *
+                                         (1.0f - SmoothStep(0.42f, 0.62f, slope))
+                                   : 0.0f;
+            const float sand = rules.shoreLine > 0.0f ? 1.0f - SmoothStep(rules.shoreLine, rules.shoreLine + 0.02f,
+                                                                          here + (fine - 0.5f) * 0.01f)
+                                                      : 0.0f;
+            const float earth = SmoothStep(0.62f, 0.8f, broad * 0.65f + fine * 0.35f + rules.bareEarth * 0.3f);
+            // Each one's share: earth and sand over the ground, rock over
+            // them, snow over all.
+            const float open = (1.0f - rock) * (1.0f - snow);
+            float share[kMaxTerrainLayers] = {};
+            // A rule with no layer, or one past the count, lays its share
+            // where `instead` says, and that failing, on the first layer.
+            const auto lay = [&](int8_t layer, float amount, int8_t instead)
+            {
+                const auto valid = [&](int8_t l) { return l >= 0 && l < layerCount; };
+                const int8_t to = valid(layer) ? layer : (valid(instead) ? instead : 0);
+                share[to] += amount;
+            };
+            lay(rules.ground, (1.0f - earth) * (1.0f - sand) * open, 0);
+            lay(rules.earth, earth * (1.0f - sand) * open, rules.ground);
+            lay(rules.sand, sand * open, rules.earth >= 0 ? rules.earth : rules.ground);
+            lay(rules.rock, rock * (1.0f - snow), rules.ground);
+            lay(rules.snow, snow, rules.ground);
+            uint8_t* texel = out.Data() + (static_cast<size_t>(y) * side + x) * layerCount;
+            for (int layer = 0; layer < layerCount; ++layer)
+            {
+                texel[layer] = Byte(share[layer]);
+            }
         }
     }
     return true;

@@ -10,13 +10,14 @@
 // downhill carrying soil away and laying it down where they slow (Hans
 // Theobald Beyer's method), which carves gullies and lays valley floors.
 //
-// The mesh is one grid of corners, coloured by what the ground is at each:
-// grass, rock where it is steep, snow where it is high, sand at the shore.
-// Hollows are darker and ridges lighter, as terrain tools bake it. Colour is
-// in the vertices, so the mesh needs no texture. For the terrain shader,
-// which lays photos of grass, dirt, rock and snow over it instead, a corner's
-// u is how much snow lies there less how much sand, and its v its shade, 0 to
-// 1 for 0 to 1.25.
+// The mesh is one grid of corners, cut into pieces, each with coarser levels
+// of detail. Hollows are darker and ridges lighter, and valleys see less of
+// the sky, as terrain tools bake it: that shade is in the vertices' colour,
+// grey until the ground's layers colour them (ColourTerrainMesh), and in the
+// surface the ground map is made from.
+//
+// The heights are made in the editor (the generator here, a heightmap, the
+// brushes) and baked with the rest; a game only loads them.
 
 #include "DekiTerrainAPI.h"
 
@@ -29,16 +30,8 @@
 namespace DekiTerrain
 {
 
-struct TerrainColor
-{
-    uint8_t r = 0;
-    uint8_t g = 0;
-    uint8_t b = 0;
-
-    bool operator==(const TerrainColor&) const = default;
-};
-
-/// The numbers ground is made from. Lengths are in the object's own units.
+/// The numbers the generator makes heights from. Lengths are in the object's
+/// own units.
 struct TerrainSpec
 {
     int32_t seed = 7;
@@ -50,14 +43,6 @@ struct TerrainSpec
     float warp = 0.55f;        // how far the ranges are bent
     float erosion = 1.0f;      // how much water wears it: droplets, as a share of its heights
     int32_t erodeSteps = 64;   // how far a droplet runs
-
-    float snowLine = 0.62f;  // of the height, where snow lies
-    float shoreLine = 0.0f;  // of the height, where sand lies below; 0: none
-
-    TerrainColor grass{ 92, 150, 62 };
-    TerrainColor rock{ 120, 108, 96 };
-    TerrainColor snow{ 236, 240, 244 };
-    TerrainColor sand{ 196, 178, 132 };
 
     bool operator==(const TerrainSpec&) const = default;
 };
@@ -109,10 +94,9 @@ struct TerrainMesh
     Deki::Buffer<uint32_t> indices;
     // `chunksAcross` to a side, row by row.
     Deki::Buffer<TerrainChunk> chunks;
-    // Four bytes a corner, row by row, for the terrain shader: the normal's x
-    // and z (-1 to 1 as 0 to 255), the shade (0 to 1.25 as 0 to 255), and the
-    // snow less the sand (-1 to 1 as 0 to 255). The vertex colours hold the
-    // same, coloured, for a build without the shader.
+    // Four bytes a corner, row by row, that the ground map is made from: the
+    // normal's x and z (-1 to 1 as 0 to 255), the shade (0 to 1.25 as 0 to
+    // 255), and 255.
     Deki::Buffer<uint8_t> surface;
     int32_t resolution = 0;
     int32_t chunksAcross = 0;
@@ -137,8 +121,17 @@ DEKI_TERRAIN_API int32_t ChunkedResolution(int32_t resolution);
 /// when there is no memory for them.
 DEKI_TERRAIN_API bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& out);
 
-/// The mesh that draws `heights`, coloured as `spec` says.
-DEKI_TERRAIN_API bool BuildTerrainMesh(const TerrainSpec& spec, const TerrainHeights& heights, TerrainMesh& out);
+/// The mesh that draws `heights`, its colours grey shade until
+/// ColourTerrainMesh. `holes`, when given, is a byte a cell
+/// ((resolution - 1) to a side, row by row), non-zero for a cell left out: a
+/// way into a cave. A coarser level keeps a hole's shape: where one of its
+/// cells holds part of a hole, it is drawn with the finest cells there.
+DEKI_TERRAIN_API bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uint8_t* holes = nullptr);
+
+/// `heights` from samples, `resolution` to a side, 0 to 65535 for 0 to
+/// `height`, across `size`. False when there is no memory for them.
+DEKI_TERRAIN_API bool HeightsFromSamples(const uint16_t* samples, int32_t resolution, float size, float height,
+                                         TerrainHeights& out);
 
 /// The level each piece of `mesh` is drawn at, seen from `eye` (the object's
 /// own space) through `toClip` (its own space to clip space): the coarsest

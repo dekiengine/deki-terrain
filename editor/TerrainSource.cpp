@@ -1,0 +1,337 @@
+// Editor-only translation unit (a firmware build compiles nothing from it).
+#ifdef DEKI_EDITOR
+
+#include "TerrainSource.h"
+
+#include "../TerrainAsset.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace DekiTerrain
+{
+
+namespace
+{
+
+constexpr size_t kGuidChars = 40;
+
+// The file's start; then a SourceLayer a layer, the heights, the holes and
+// the weights.
+struct SourceHeader
+{
+    char magic[4] = { 'D', 'T', 'E', 'R' };
+    uint32_t version = kTerrainSourceVersion;
+    int32_t resolution = 0;
+    float size = 0.0f;
+    float height = 0.0f;
+    int32_t layerCount = 0;
+    int32_t weightSide = 0;
+    uint8_t bakeGrain = 1;
+    uint8_t padding[3] = {};
+    // The generator.
+    int32_t seed = 0;
+    float mountains = 0.0f;
+    float features = 0.0f;
+    float warp = 0.0f;
+    float erosion = 0.0f;
+    int32_t erodeSteps = 0;
+    // The rules.
+    int32_t ruleSeed = 0;
+    float snowLine = 0.0f;
+    float shoreLine = 0.0f;
+    float bareEarth = 0.0f;
+    int8_t ruleLayers[5] = {};  // ground, earth, rock, snow, sand
+    uint8_t padding2[3] = {};
+};
+
+struct SourceLayer
+{
+    char texture[kGuidChars] = {};
+};
+
+size_t HeightCount(int32_t resolution)
+{
+    return static_cast<size_t>(resolution) * resolution;
+}
+
+size_t HoleCount(int32_t side)
+{
+    return static_cast<size_t>(side) * side;
+}
+
+size_t WeightCount(int32_t side, int32_t layers)
+{
+    return static_cast<size_t>(side) * side * layers;
+}
+
+/// The cells a hole covers wholly, a byte a cell: the hole mask over each
+/// cell's corners and middle, all at least half way.
+std::vector<uint8_t> CutCells(const TerrainSource& source)
+{
+    const int n = source.resolution;
+    const int side = source.weightSide;
+    std::vector<uint8_t> cut(static_cast<size_t>(n - 1) * (n - 1), 0);
+    const auto holeAt = [&](float u, float v)
+    {
+        const int x = std::clamp(static_cast<int>(std::lround(u * static_cast<float>(side - 1))), 0, side - 1);
+        const int y = std::clamp(static_cast<int>(std::lround(v * static_cast<float>(side - 1))), 0, side - 1);
+        return source.holes[static_cast<size_t>(y) * side + x] >= 128;
+    };
+    const float cell = 1.0f / static_cast<float>(n - 1);
+    for (int z = 0; z < n - 1; ++z)
+    {
+        for (int x = 0; x < n - 1; ++x)
+        {
+            const float u = static_cast<float>(x) * cell;
+            const float v = static_cast<float>(z) * cell;
+            cut[static_cast<size_t>(z) * (n - 1) + x] = holeAt(u, v) && holeAt(u + cell, v) && holeAt(u, v + cell) &&
+                                                                holeAt(u + cell, v + cell) &&
+                                                                holeAt(u + cell * 0.5f, v + cell * 0.5f)
+                                                            ? 1
+                                                            : 0;
+        }
+    }
+    return cut;
+}
+
+}  // namespace
+
+void TerrainSource::Reset(float level)
+{
+    resolution = ChunkedResolution(resolution);
+    weightSide = std::clamp(weightSide, 64, 2048);
+    if (layers.empty())
+    {
+        layers.resize(1);
+    }
+    if (layers.size() > static_cast<size_t>(kMaxTerrainLayers))
+    {
+        layers.resize(kMaxTerrainLayers);
+    }
+    const uint16_t flat = static_cast<uint16_t>(std::clamp(level, 0.0f, 1.0f) * 65535.0f + 0.5f);
+    heights.assign(HeightCount(resolution), flat);
+    holes.assign(HoleCount(weightSide), 0);
+    weights.assign(WeightCount(weightSide, LayerCount()), 0);
+    for (size_t t = 0; t < static_cast<size_t>(weightSide) * weightSide; ++t)
+    {
+        weights[t * layers.size()] = 255;
+    }
+}
+
+bool TerrainSource::Valid() const
+{
+    return resolution == ChunkedResolution(resolution) && !layers.empty() && LayerCount() <= kMaxTerrainLayers &&
+           weightSide >= 2 && heights.size() == HeightCount(resolution) && holes.size() == HoleCount(weightSide) &&
+           weights.size() == WeightCount(weightSide, LayerCount()) && size > 0.0f && height > 0.0f;
+}
+
+bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
+{
+    if (!source.Valid())
+    {
+        return false;
+    }
+    SourceHeader h;
+    h.resolution = source.resolution;
+    h.size = source.size;
+    h.height = source.height;
+    h.layerCount = source.LayerCount();
+    h.weightSide = source.weightSide;
+    h.bakeGrain = source.bakeGrain ? 1 : 0;
+    const TerrainSpec& g = source.generator;
+    h.seed = g.seed;
+    h.mountains = g.mountains;
+    h.features = g.features;
+    h.warp = g.warp;
+    h.erosion = g.erosion;
+    h.erodeSteps = g.erodeSteps;
+    const PaintRules& r = source.rules;
+    h.ruleSeed = r.seed;
+    h.snowLine = r.snowLine;
+    h.shoreLine = r.shoreLine;
+    h.bareEarth = r.bareEarth;
+    const int8_t ruleLayers[5] = { r.ground, r.earth, r.rock, r.snow, r.sand };
+    std::memcpy(h.ruleLayers, ruleLayers, sizeof(ruleLayers));
+
+    const size_t layerBytes = sizeof(SourceLayer) * source.layers.size();
+    const size_t heightBytes = source.heights.size() * sizeof(uint16_t);
+    out.resize(sizeof(h) + layerBytes + heightBytes + source.holes.size() + source.weights.size());
+    uint8_t* at = out.data();
+    std::memcpy(at, &h, sizeof(h));
+    at += sizeof(h);
+    for (const TerrainLayer& layer : source.layers)
+    {
+        SourceLayer l;
+        std::memcpy(l.texture, layer.texture.data(), std::min(layer.texture.size(), kGuidChars - 1));
+        std::memcpy(at, &l, sizeof(l));
+        at += sizeof(l);
+    }
+    std::memcpy(at, source.heights.data(), heightBytes);
+    at += heightBytes;
+    std::memcpy(at, source.holes.data(), source.holes.size());
+    at += source.holes.size();
+    std::memcpy(at, source.weights.data(), source.weights.size());
+    return true;
+}
+
+bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, std::string& error)
+{
+    SourceHeader h;
+    if (!data || size < sizeof(h))
+    {
+        error = "not a terrain file";
+        return false;
+    }
+    std::memcpy(&h, data, sizeof(h));
+    if (std::memcmp(h.magic, "DTER", 4) != 0)
+    {
+        error = "not a terrain file";
+        return false;
+    }
+    if (h.version != kTerrainSourceVersion)
+    {
+        error = "a terrain file of a version this editor does not read";
+        return false;
+    }
+    if (h.resolution != ChunkedResolution(h.resolution) || h.layerCount < 1 || h.layerCount > kMaxTerrainLayers ||
+        h.weightSide < 2 || h.weightSide > 4096)
+    {
+        error = "a terrain file with sizes out of range";
+        return false;
+    }
+    const size_t layerBytes = sizeof(SourceLayer) * static_cast<size_t>(h.layerCount);
+    const size_t heightBytes = HeightCount(h.resolution) * sizeof(uint16_t);
+    const size_t holeBytes = HoleCount(h.weightSide);
+    const size_t weightBytes = WeightCount(h.weightSide, h.layerCount);
+    if (size < sizeof(h) + layerBytes + heightBytes + holeBytes + weightBytes)
+    {
+        error = "the file ends before the terrain does";
+        return false;
+    }
+    TerrainSource s;
+    s.resolution = h.resolution;
+    s.size = h.size;
+    s.height = h.height;
+    s.weightSide = h.weightSide;
+    s.bakeGrain = h.bakeGrain != 0;
+    s.generator.seed = h.seed;
+    s.generator.mountains = h.mountains;
+    s.generator.features = h.features;
+    s.generator.warp = h.warp;
+    s.generator.erosion = h.erosion;
+    s.generator.erodeSteps = h.erodeSteps;
+    s.rules.seed = h.ruleSeed;
+    s.rules.snowLine = h.snowLine;
+    s.rules.shoreLine = h.shoreLine;
+    s.rules.bareEarth = h.bareEarth;
+    s.rules.ground = h.ruleLayers[0];
+    s.rules.earth = h.ruleLayers[1];
+    s.rules.rock = h.ruleLayers[2];
+    s.rules.snow = h.ruleLayers[3];
+    s.rules.sand = h.ruleLayers[4];
+    const uint8_t* at = data + sizeof(h);
+    s.layers.resize(static_cast<size_t>(h.layerCount));
+    for (TerrainLayer& layer : s.layers)
+    {
+        SourceLayer l;
+        std::memcpy(&l, at, sizeof(l));
+        at += sizeof(l);
+        layer.texture.assign(l.texture, strnlen(l.texture, kGuidChars));
+    }
+    s.heights.resize(HeightCount(h.resolution));
+    std::memcpy(s.heights.data(), at, heightBytes);
+    at += heightBytes;
+    s.holes.assign(at, at + holeBytes);
+    at += holeBytes;
+    s.weights.assign(at, at + weightBytes);
+    out = std::move(s);
+    return true;
+}
+
+bool GenerateTerrainHeights(TerrainSource& source)
+{
+    TerrainSpec spec = source.generator;
+    spec.size = source.size;
+    spec.height = source.height;
+    spec.resolution = source.resolution;
+    TerrainHeights made;
+    if (!GenerateHeights(spec, made) || made.resolution != source.resolution)
+    {
+        return false;
+    }
+    const float scale = source.height > 0.0f ? 65535.0f / source.height : 0.0f;
+    source.heights.resize(made.heights.Count());
+    for (size_t i = 0; i < made.heights.Count(); ++i)
+    {
+        source.heights[i] = static_cast<uint16_t>(std::clamp(std::lround(made.heights[i] * scale), 0L, 65535L));
+    }
+    return true;
+}
+
+bool PaintTerrainByRules(TerrainSource& source)
+{
+    TerrainHeights heights;
+    TerrainMesh mesh;
+    Deki::Buffer<uint8_t> weights;
+    if (!HeightsFromSamples(source.heights.data(), source.resolution, source.size, source.height, heights) ||
+        !BuildTerrainMesh(heights, mesh) ||
+        !PaintByRules(source.rules, heights, source.height, mesh, source.LayerCount(), source.weightSide, weights))
+    {
+        return false;
+    }
+    source.weights.assign(weights.Data(), weights.Data() + weights.Count());
+    return true;
+}
+
+bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, TerrainAsset& out)
+{
+    if (!source.Valid())
+    {
+        return false;
+    }
+    TerrainHeights heights;
+    TerrainMesh mesh;
+    const std::vector<uint8_t> cut = CutCells(source);
+    if (!HeightsFromSamples(source.heights.data(), source.resolution, source.size, source.height, heights) ||
+        !BuildTerrainMesh(heights, mesh, cut.data()))
+    {
+        return false;
+    }
+    const int32_t layers = source.LayerCount();
+    std::vector<GroundPhoto> made(static_cast<size_t>(layers));
+    float averages[kMaxTerrainLayers][3] = {};
+    for (int32_t i = 0; i < layers; ++i)
+    {
+        if (photos && photos[i].Valid())
+        {
+            BuildGroundPhoto(photos[i], made[static_cast<size_t>(i)]);
+        }
+        for (int ch = 0; ch < 3; ++ch)
+        {
+            averages[i][ch] = made[static_cast<size_t>(i)].average[ch];
+        }
+    }
+    GroundMapSpec spec;
+    spec.surface = mesh.surface.Data();
+    spec.surfaceResolution = mesh.resolution;
+    spec.weights = source.weights.data();
+    spec.weightSide = source.weightSide;
+    spec.layerCount = layers;
+    spec.average = averages;
+    Deki::Buffer<uint8_t> map;
+    Deki::Buffer<uint8_t> grain;
+    if (!BuildGroundMap(spec, map) ||
+        (source.bakeGrain && !BuildGroundGrain(made.data(), std::min(layers, kBaseLayers), grain)))
+    {
+        return false;
+    }
+    ColourTerrainMesh(spec, mesh);
+    out.Adopt(std::move(mesh), std::move(heights), source.height, layers, std::move(map), std::move(grain));
+    return true;
+}
+
+}  // namespace DekiTerrain
+
+#endif  // DEKI_EDITOR

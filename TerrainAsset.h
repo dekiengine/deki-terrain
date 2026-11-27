@@ -1,0 +1,129 @@
+#pragma once
+
+// A terrain as a game loads it: everything the editor baked from a .terrain
+// file (editor/TerrainSource.h), so nothing is made when a scene starts.
+//
+//   the mesh       its corners, its pieces at every level of detail, their
+//                  bounds and how far each level strays (TerrainMesh), holes
+//                  left out
+//   the heights    for HeightAt, 0 to 65535 for 0 to the terrain's height
+//   the ground map the colour its layers mix to with its shade, which way it
+//                  faces, and the base layers' shares (TerrainTextures.h)
+//   the grain      the base layers' photos against their averages, when the
+//                  terrain bakes it
+//
+// What a shader makes of them is the shader's: the terrain hands them over
+// (TerrainComponent), terrain.shader is one way to draw them. The images are
+// RGBA8888, or ETC2 with their mipmaps where the target's GPU reads it, as
+// the editor's export chose.
+
+#include "DekiTerrainAPI.h"
+#include "TerrainGenerator.h"
+#include "TerrainTextures.h"
+
+#include "deki-3d/Mesh3D.h"
+
+#include <deki/providers/Buffer.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace DekiTerrain
+{
+
+constexpr uint32_t kTerrainAssetVersion = 1;
+
+/// One image of a baked terrain, as it is stored.
+struct TerrainImageHeader
+{
+    int32_t width = 0;
+    int32_t height = 0;
+    uint8_t format = 0;  // Deki3D::TexelFormat: RGBA8888 or ETC2_RGBA8
+    uint8_t levels = 1;  // mipmap levels stored, ETC2 only; RGBA8888 has the GPU make them
+    uint8_t padding[2] = {};
+    uint32_t bytes = 0;  // of all its levels
+};
+
+/// The start of a baked terrain file; its parts follow in the order of the
+/// counts here, each starting at a multiple of 4 bytes.
+struct TerrainAssetHeader
+{
+    char magic[4] = { 'D', 'T', 'R', 'B' };
+    uint32_t version = kTerrainAssetVersion;
+    int32_t resolution = 0;
+    float size = 0.0f;
+    float height = 0.0f;
+    int32_t layerCount = 0;
+    int32_t chunksAcross = 0;
+    int32_t chunkCells = 0;
+    int32_t levels = 0;
+    float boundsMin[3] = {};
+    float boundsMax[3] = {};
+    uint32_t vertexCount = 0;
+    uint32_t indexCount = 0;
+    uint32_t chunkCount = 0;
+    TerrainImageHeader map;
+    TerrainImageHeader grain;  // empty when the terrain bakes none
+};
+
+class DEKI_TERRAIN_API TerrainAsset
+{
+public:
+    static constexpr const char* kAssetTypeName = "Terrain";
+
+    TerrainAsset() = default;
+    TerrainAsset(const TerrainAsset&) = delete;
+    TerrainAsset& operator=(const TerrainAsset&) = delete;
+
+    bool LoadFromMemory(const uint8_t* data, size_t size);
+    bool LoadFromFile(const char* path);
+
+    /// Takes the parts the editor baked: the mesh with its colours, the
+    /// heights, and images as BuildGroundMap and BuildGroundGrain make them,
+    /// RGBA8888; `grain` empty for none.
+    void Adopt(TerrainMesh&& mesh, TerrainHeights&& heights, float height, int32_t layerCount,
+               Deki::Buffer<uint8_t>&& map, Deki::Buffer<uint8_t>&& grain);
+
+    /// The file LoadFromMemory reads. `encode`, when given, turns an RGBA8888
+    /// image into another format for the target (ETC2 with its mipmaps); it
+    /// returns false to keep it as it is.
+    using ImageEncoder = bool (*)(const uint8_t* rgba, int32_t width, int32_t height, Deki::Buffer<uint8_t>& out,
+                                  uint8_t& format, uint8_t& levels, void* user);
+    bool Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode = nullptr, void* user = nullptr) const;
+
+    bool Valid() const { return m_Mesh.VertexCount() > 0; }
+    const TerrainMesh& Mesh() const { return m_Mesh; }
+    const TerrainHeights& Heights() const { return m_Heights; }
+    float Height() const { return m_Height; }
+    int32_t LayerCount() const { return m_LayerCount; }
+
+    /// The images as the GPU takes them; Valid() is false for a missing one.
+    const Deki3D::Texture3D& Map() const { return m_MapTexture; }
+    const Deki3D::Texture3D& Grain() const { return m_GrainTexture; }
+
+    /// Changes whenever the terrain is loaded or adopted again.
+    uint32_t Revision() const { return m_Revision; }
+
+private:
+    struct Image
+    {
+        TerrainImageHeader header;
+        Deki::Buffer<uint8_t> pixels;
+    };
+
+    bool Fail(const char* why);
+    void Clear();
+    void MakeTextures();
+
+    TerrainMesh m_Mesh;
+    TerrainHeights m_Heights;
+    float m_Height = 0.0f;
+    int32_t m_LayerCount = 0;
+    Image m_Map;
+    Image m_Grain;
+    Deki3D::Texture3D m_MapTexture;
+    Deki3D::Texture3D m_GrainTexture;
+    uint32_t m_Revision = 0;
+};
+
+}  // namespace DekiTerrain

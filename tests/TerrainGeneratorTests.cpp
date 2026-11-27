@@ -100,7 +100,7 @@ TEST(TerrainGenerator, MeshIsWellFormed)
     TerrainHeights heights;
     ASSERT_TRUE(GenerateHeights(spec, heights));
     TerrainMesh mesh;
-    ASSERT_TRUE(BuildTerrainMesh(spec, heights, mesh));
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh));
     const uint32_t n = static_cast<uint32_t>(heights.resolution);
     ASSERT_EQ(mesh.resolution, static_cast<int32_t>(n));
     EXPECT_GT(mesh.VertexCount(), n * n);  // the grid, and the skirts below its lines
@@ -140,7 +140,7 @@ TEST(TerrainGenerator, GroundFacesUpAndSkirtsFaceOut)
     TerrainHeights heights;
     ASSERT_TRUE(GenerateHeights(spec, heights));
     TerrainMesh mesh;
-    ASSERT_TRUE(BuildTerrainMesh(spec, heights, mesh));
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh));
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
         const TerrainChunk& chunk = mesh.chunks[c];
@@ -178,7 +178,7 @@ TEST(TerrainGenerator, LevelsGetCoarser)
     TerrainHeights heights;
     ASSERT_TRUE(GenerateHeights(spec, heights));
     TerrainMesh mesh;
-    ASSERT_TRUE(BuildTerrainMesh(spec, heights, mesh));
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh));
     ASSERT_GT(mesh.levels, 3);
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
@@ -203,7 +203,7 @@ TEST(TerrainGenerator, NearPiecesFinerThanFarOnes)
     TerrainHeights heights;
     ASSERT_TRUE(GenerateHeights(spec, heights));
     TerrainMesh mesh;
-    ASSERT_TRUE(BuildTerrainMesh(spec, heights, mesh));
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh));
     // Looking along -z from just inside the near edge, above the ground.
     const Deki::Vector3 eye(0.0f, spec.height + 2.0f, spec.size * 0.5f - 1.0f);
     const Deki::Mat4 toClip =

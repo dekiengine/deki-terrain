@@ -1,12 +1,12 @@
 # deki-terrain
 
-> **Experimental.** New and unreleased. The component's properties and the
-> shape of the ground may change without a migration path.
+> **Experimental.** New and unreleased. The file formats may change without a
+> migration path.
 
-Ground made from a few numbers, for the Deki engine: mountains and valleys
-worn by water, coloured grass, rock, snow and sand. No height-map files: the
-ground is made when the scene loads, and again whenever one of its numbers
-changes.
+Ground for the Deki engine, made in the editor: heights from a generator
+(mountains and valleys worn by water) or a heightmap, holes into caves, and
+layers of photos painted over it. The editor bakes it, so a game only loads
+it: nothing is made when a scene starts.
 
 Part of [Deki Engine](https://github.com/dekiengine/deki-engine). Needs
 [deki-3d](https://github.com/dekiengine/deki-3d), which draws it, on the GPU
@@ -14,74 +14,86 @@ or with its software rasteriser.
 
 ## Using it
 
-Add a **Mesh** and a **Terrain** to an object. The Terrain makes the mesh and
-the Mesh draws it, so the Mesh's own settings (shading, tint, shadows) apply.
-The scene's camera must be Perspective, as for any mesh, and a Light gives the
-slopes their shape.
+Add a **Mesh** and a **Terrain** to an object and press **New terrain** in
+the Terrain's Inspector. That makes a `.terrain` file in `assets/terrains`,
+generated ground with its layers laid by rules, and sets it as the Terrain's
+**Terrain**. The Mesh draws it, so the Mesh's own settings (shading, tint,
+shadows, shader) apply. The scene's camera must be Perspective, as for any
+mesh, and a Light gives the slopes their shape.
 
-| Property | What it does |
+The Inspector edits the file, each change one step of Undo:
+
+| Section | What it does |
 |---|---|
-| Seed | Another number, other ground of the same kind. |
-| Size | How wide the ground is on each side. |
-| Height | From the lowest ground to the highest. |
-| Resolution | Heights to a side, made 65, 129, 257 or 513. More is finer ground and takes longer to make. |
-| Pixel Error | How far, in pixels, the ground's outline may stray from its finest (below, "Levels of detail"). |
-| Mountains | How much of the ground is sharp ranges; the rest is rolling hills. |
-| Features | About how many ranges across the ground. |
-| Warp | How far the ranges bend and twist. |
-| Erosion | How much water wears the ground. 0 leaves it as it rose. |
-| Erode Steps | How far each drop of water runs. |
-| Snow Line, Shore Line | Of the height, where snow lies above and sand below. 0: none. |
-| Grass, Rock, Snow, Sand | The colours. Rock is where the ground is steep. |
+| Ground | Size, Height and Resolution (65, 129, 257 or 513 heights a side), with **Apply**. A new resolution is read from the old heights. |
+| Layers | The layers, each a photo (a texture in the project): pick one, **Add Layer**, **Remove**. **Bake Grain** bakes the base layers' grain for a shader that reads it. |
+| Generator | Seed, Mountains, Features, Warp, Erosion and Erosion Steps; **Generate** replaces the heights. |
+| Paint By Rules | Lays the layers by the lie of the ground: a ground layer, patches of earth, rock where it is steep, snow above the Snow Line, sand below the Shore Line. Each says its layer (-1: none); **Paint** replaces the weights. |
+| Shader | Up to four textures of your own for the Mesh's shader. |
+
+**Pixel Error** says how far, in pixels, the ground's outline may stray from
+its finest (below, "Levels of detail").
 
 Lengths are in the object's own units, so the object's scale sizes it.
-
 Code can ask a Terrain for the height of the ground under a place with
 `HeightAt(x, z)`, in the object's own space, to stand trees or a player on it.
 
-## Textures
+The `terrain_create` tool makes a `.terrain` file from the command line or an
+AI agent: resolution, size, height, the layers' photos, the generator's and
+the rules' numbers.
 
-The ground can be drawn from photos instead of its colours: grass, patches of
-bare earth, rock where it is steep, snow above the snow line, and the earth
-warmed to sand at the shore.
+## Layers
 
-1. Set **terrain.shader** as the **Shader** of the Mesh beside the Terrain.
-   The package ships it (`assets/shaders/terrain.shader`), so it is in the
-   asset picker of every project the package is in.
-2. Set the Terrain's four **Textures** to images in your project. Tileable
-   photos work best; any size and format, 512 a side is plenty.
+A terrain has up to 64 layers. Every layer's colour reaches the ground map, so
+from afar each looks right whatever their number. The first four are the
+base: their shares ride in the ground map's spare channels and their grain is
+one image, so four layers cost what one does to draw.
 
-When the ground is made, the Terrain works out once what the shader would
-otherwise work out for every pixel, and gives the shader two images:
+## Drawing it
 
-- **The ground map** (2048 x 1024, 8 MB): the ground's colour, from the
-  photos' average colours, with lighter and yellower patches of grass, earth,
-  sand, rock with a ragged edge where it is steep and snow up high, darkened
-  in hollows and lightened on ridges; and which way the ground faces, from
-  the finest heights. Far off, it is the whole of the ground.
-- **The grain** (512 x 512, 1 MB): each photo's light and dark against its
-  own average, a channel each. Close by it gives the ground each photo's
-  pattern; far off its mipmaps blur it to no change, so the photos' repeats
-  never show as a grid.
+The terrain bakes data; the Mesh's **Shader** decides the look.
+`assets/shaders/terrain.shader` (the package ships it, so it is in the asset
+picker of every project the package is in) is one way to draw it, and any
+other shader can draw a terrain from what it is given:
 
-So a pixel is four reads and a few sums: the ground map twice, the grain
-from above, and the grain for rock from the side the slope faces most, so a
-cliff is not stretched. The ground is lit by the scene's lights at its
-corners, with the strongest light, the sun, worked out again at each pixel
-from the map's finer normal. Pieces are drawn nearest first, so the GPU skips
-the hills hidden behind nearer ones.
+| Input | What it holds |
+|---|---|
+| `uTexture1` | The ground map (2048 x 1024). Left half: the colour every layer mixes to, times the ground's shade over 1.25 (rgb), and layer 1's share (a). Right half: which way the ground faces, its normal's x and z as 0 to 1 (rg), and layers 2 and 3's shares (b, a). Layer 0 is the rest. Texel i of a half is at i / 1023 of the ground, as a corner's u is. |
+| `uTexture2` | The grain (512 x 512), when the terrain bakes it: each base layer's photo against its own average, a channel each, half way no change. Far off its mipmaps blur it to no change, so the photos' repeats never show as a grid. |
+| `uTexture3` to `uTexture6` | The Terrain's own Shader textures. |
+| the vertices | The colour every layer mixes to, with its shade: what a build without a shader draws. |
 
-On an Anbernic RG40XX H (Mali-G31, one core) the test scene's ground went
-from 169 ms a frame with a shader that worked everything out per pixel to
-about 26 ms: 38 frames a second, with room under 30.
+terrain.shader reads the ground map twice and the grain from above, and from
+the side for the layers that ask, so a cliff is not stretched; it lights the
+ground by the scene's lights at its corners, with the strongest light, the
+sun, worked out again at each pixel from the map's finer normal.
+`uParams.x` (the Mesh's **Shader Params** X) is how many units one photo
+spans on the ground, 6 when 0; `uParams.y` is the layers laid from the side
+where the ground is steep: 1 the first, 2 the second, 4 the third, 8 the
+fourth, added up.
 
-`uParams.x` (the Mesh's **Shader Params** X) is how many units one photo spans
-on the ground, 6 when 0; `uParams.y` gives more or less bare earth, -1 to 1,
-and makes the ground map again when it changes.
+Pieces are drawn nearest first, so the GPU skips the hills hidden behind
+nearer ones. On an Anbernic RG40XX H (Mali-G31, one core) the test scene's
+ground holds 60 frames a second.
 
 Shaders draw on a GPU only; a build for a board without one draws the
-ground's colours. Until a Shader and all four Textures are set, the ground
-keeps its colours too.
+vertices' colours.
+
+## Holes
+
+A `.terrain` keeps a hole mask the size of its weights. The bake cuts the
+cells a hole covers wholly out of the mesh, at every level of detail: where a
+coarser cell holds part of a hole it is drawn with the finest cells there,
+so the hole keeps its shape from any distance. Painting holes, and cutting
+their edges finer with an alpha test, comes with the brushes.
+
+## Baking
+
+The editor bakes a `.terrain` into what a game loads: into the asset cache
+for its own views, and again for each target a build exports. The layers'
+photos are part of what it is baked from, so changing one bakes it again. A
+game reads the baked file (`TerrainAsset.h`): the mesh with all its levels,
+the heights, the ground map and the grain.
 
 ## How the ground is made
 
@@ -103,11 +115,10 @@ Low ground is spread into wide valleys and only high ground rises steeply.
 The noise has only the octaves the grid can show: finer ones would be single
 spikes between corners.
 
-Without the terrain shader its colour is in the vertices: rock where it is steep,
-snow where it is high, sand at the shore, grass in lighter and darker patches,
-every edge broken by noise. Hollows are darker and ridges lighter, from the
+Its shade is baked with it: hollows are darker and ridges lighter, from the
 ground's curvature, and deep valleys and the feet of slopes see less of the
-sky, as terrain tools bake ambient occlusion.
+sky, as terrain tools bake ambient occlusion. The rules lay the layers with
+every edge broken by noise.
 
 Each cell is split along the diagonal that follows the ground best, so ridges
 and gullies are not cut across.
@@ -142,7 +153,8 @@ and the ground drew 78,016 triangles at Pixel Error 3 and 32,268 at 16, with
 
 ## Cost
 
-Made once, when the scene loads or a number changes, on one core:
+Baked in the editor, never in a game; the generator, the mesh and the ground
+map took this long on one core when the ground was made as a scene loaded:
 
 | Resolution | Corners | Time on a desktop PC |
 |---|---|---|
@@ -163,7 +175,10 @@ and its skirts out, each level is coarser and strays further than the one
 before, near pieces are drawn finer than far ones and pieces behind the
 camera not at all, and `Sample` agrees with the corners.
 `tests/TerrainTexturesTests.cpp`: a photo's grain is its brightness against
-its average and its average colour is kept, from any texel format; each
-photo's grain lands in its own channel; flat ground is grass, steep ground
-rock and high ground snow, coloured by the photos' averages; more bare earth
-lays more earth; and the surface is stretched over the map.
+its average and its average colour is kept, from any texel format; each base
+layer's grain lands in its own channel; the ground map is the colour every
+layer mixes to, with the base layers' shares; the rules lay the ground, rock
+and snow, more bare earth lays more earth, and a rule's layer past the count
+falls to the ground layer; the `.terrain` file reads back as it was written;
+a baked terrain loads as it was baked, with or without grain; and a hole is
+cut from the ground, keeping its shape at the coarsest level.
