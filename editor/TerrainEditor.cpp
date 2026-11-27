@@ -7,6 +7,7 @@
 // photos are part of what it is baked from, so changing one bakes it again.
 #ifdef DEKI_EDITOR
 
+#include "TerrainHeightmap.h"
 #include "TerrainSource.h"
 
 #include "../TerrainAsset.h"
@@ -313,6 +314,18 @@ public:
                 Change(Tr("Change the terrain's size"), projectPath, relative, m_Bytes, after);
                 m_Loaded.clear();
             }
+            if (ui.ActionButton(TrLabel("Import Heightmap")))
+            {
+                std::string picked;
+                m_Picker.Open("terrainHeightmap", {}, AssetFilterType::Textures, picked);
+            }
+            std::string heightmap;
+            if (m_Picker.Draw("terrainHeightmap", heightmap) && !heightmap.empty())
+            {
+                ImportHeightmap(projectPath, relative, heightmap);
+            }
+            ui.Hint(Tr("A greyscale image in the project: black the lowest ground, white the highest. A 16-bit PNG "
+                       "keeps slopes smooth."));
         }
 
         if (ui.SectionHeader(Tr("Layers")))
@@ -473,6 +486,26 @@ private:
         ui.Hint(Tr("The first four layers cost no more than one to draw; more mix into the colour."));
     }
 
+    void ImportHeightmap(const std::string& projectPath, const std::string& relative, const std::string& picked)
+    {
+        // The picker gives a project path, or a GUID for an asset it lists so.
+        std::string path = picked;
+        if (picked.find('/') == std::string::npos && picked.find('\\') == std::string::npos)
+        {
+            const std::string fromGuid = AssetDatabase::GUIDToAssetPath(picked);
+            path = fromGuid.empty() ? picked : fromGuid;
+        }
+        TerrainSource after = m_Source;
+        std::string error;
+        if (!HeightsFromImage((fs::path(projectPath) / path).string(), after.resolution, after.heights, error))
+        {
+            m_Error = path + ": " + error;
+            return;
+        }
+        Change(Tr("Import a heightmap"), projectPath, relative, m_Bytes, after);
+        m_Loaded.clear();
+    }
+
     void CreateFor(TerrainComponent& component, Deki::Object& object, const std::string& projectPath)
     {
         TerrainSource source;
@@ -611,6 +644,7 @@ public:
 "path":{"type":"string","description":"Project-relative, e.g. assets/terrains/ground.terrain"},
 "resolution":{"type":"integer"},"size":{"type":"number"},"height":{"type":"number"},
 "layers":{"type":"array","items":{"type":"string"},"description":"Each layer's photo: a texture's GUID or project path"},
+"heightmap":{"type":"string","description":"A greyscale image (project path) for the heights, instead of the generator"},
 "bakeGrain":{"type":"boolean"},
 "generator":{"type":"object","description":"seed, mountains, features, warp, erosion, erodeSteps"},
 "rules":{"type":"object","description":"snowLine, shoreLine, bareEarth, and the layer each lays: ground, earth, rock, snow, sand (-1 none)"}},
@@ -674,6 +708,15 @@ public:
         {
             error = "the terrain could not be made";
             return false;
+        }
+        if (args.contains("heightmap") && args["heightmap"].is_string())
+        {
+            const std::string image = (fs::path(context.projectPath) / args["heightmap"].get<std::string>()).string();
+            if (!HeightsFromImage(image, s.resolution, s.heights, error) || !PaintTerrainByRules(s))
+            {
+                error = args["heightmap"].get<std::string>() + ": " + error;
+                return false;
+            }
         }
         const std::string relative = args["path"].get<std::string>();
         std::vector<uint8_t> bytes;

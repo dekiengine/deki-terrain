@@ -7,6 +7,7 @@
 
 #include "TerrainAsset.h"
 #include "TerrainTextures.h"
+#include "editor/TerrainHeightmap.h"
 #include "editor/TerrainSource.h"
 
 #include <gtest/gtest.h>
@@ -435,6 +436,23 @@ TEST(TerrainFiles, AHoleIsCutFromTheGround)
     {
         ASSERT_LT(b.Mesh().indices[i], b.Mesh().VertexCount());
     }
+}
+
+TEST(TerrainFiles, AHeightmapIsReadBetweenItsPixels)
+{
+    // A 3 x 2 ramp, dark on the left and light on the right.
+    const uint16_t ramp[6] = { 0, 30000, 60000, 0, 30000, 60000 };
+    const std::vector<uint16_t> heights = ResampleHeights(ramp, 3, 2, 5);
+    ASSERT_EQ(heights.size(), 25u);
+    EXPECT_EQ(heights[0], 0);
+    EXPECT_EQ(heights[2], 30000) << "the middle column is the middle pixel";
+    EXPECT_EQ(heights[1], 15000) << "between two pixels, between their heights";
+    EXPECT_EQ(heights[4], 60000);
+    EXPECT_EQ(heights[24], 60000);
+    std::string error;
+    std::vector<uint16_t> none;
+    EXPECT_FALSE(HeightsFromImage("no/such/file.png", 65, none, error));
+    EXPECT_FALSE(error.empty());
 }
 
 }  // namespace

@@ -19,6 +19,8 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   way to draw it, its side-projected layers chosen by `uParams.y`.
 - **Holes**, cut from the mesh, keeping their shape at every level of detail.
 - **`terrain_create`**, a tool that makes a `.terrain` file.
+- **Heightmaps.** Import Heightmap, and `terrain_create`'s `heightmap`, take the heights
+  from a greyscale image; a 16-bit PNG keeps its 65,536 levels.
 - **Terrain.** A component that makes ground from a few numbers and gives it
   to the Mesh on the same object to draw: ridged ranges bent by domain
   warping over rolling hills, worn by droplet erosion.

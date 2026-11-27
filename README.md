@@ -25,7 +25,7 @@ The Inspector edits the file, each change one step of Undo:
 
 | Section | What it does |
 |---|---|
-| Ground | Size, Height and Resolution (65, 129, 257 or 513 heights a side), with **Apply**. A new resolution is read from the old heights. |
+| Ground | Size, Height and Resolution (65, 129, 257 or 513 heights a side), with **Apply**. A new resolution is read from the old heights. **Import Heightmap** takes the heights from a greyscale image in the project: black the lowest ground, white the highest, the image's top the ground's -Z edge. A 16-bit PNG keeps its 65,536 levels, so slopes stay smooth; 8-bit images (PNG, JPG, TGA, BMP) have 256. |
 | Layers | The layers, each a photo (a texture in the project): pick one, **Add Layer**, **Remove**. **Bake Grain** bakes the base layers' grain for a shader that reads it. |
 | Generator | Seed, Mountains, Features, Warp, Erosion and Erosion Steps; **Generate** replaces the heights. |
 | Paint By Rules | Lays the layers by the lie of the ground: a ground layer, patches of earth, rock where it is steep, snow above the Snow Line, sand below the Shore Line. Each says its layer (-1: none); **Paint** replaces the weights. |
