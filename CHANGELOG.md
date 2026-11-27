@@ -17,7 +17,8 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 - **Any shader.** The terrain hands a shader the ground map, the grain and
   four textures of its own (documented in the README); terrain.shader is one
   way to draw it, its side-projected layers chosen by `uParams.y`.
-- **Holes**, cut from the mesh, keeping their shape at every level of detail.
+- **Holes**, cut from the mesh, keeping their shape at every level of detail,
+  their edges cut as painted by an alpha test on only the pieces that hold one.
 - **`terrain_create`**, a tool that makes a `.terrain` file.
 - **Brushes.** Raise and lower, Smooth, Flatten, Paint a layer and cut Holes,
   in the Scene view's 3D view, each stroke one step of Undo, the ground drawn

@@ -328,7 +328,49 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
         return false;
     }
     ColourTerrainMesh(spec, mesh);
+
+    // The holes: as coverage for the alpha test, and the pieces they touch.
+    const int side = source.weightSide;
+    bool anyHole = false;
+    Deki::Buffer<uint8_t> coverage;
+    if (coverage.Allocate(static_cast<size_t>(side) * side, Deki::Memory::External))
+    {
+        for (size_t t = 0; t < coverage.Count(); ++t)
+        {
+            coverage[t] = static_cast<uint8_t>(255 - source.holes[t]);
+            anyHole = anyHole || source.holes[t] >= 128;
+        }
+    }
+    if (anyHole)
+    {
+        const int cells = mesh.chunkCells;
+        const float texels = static_cast<float>(side - 1) / static_cast<float>(mesh.resolution - 1);
+        for (int cz = 0; cz < mesh.chunksAcross; ++cz)
+        {
+            for (int cx = 0; cx < mesh.chunksAcross; ++cx)
+            {
+                // The piece's texels, and one more round, as its edge is read between them.
+                const int x0 = std::max(0, static_cast<int>(static_cast<float>(cx * cells) * texels) - 1);
+                const int x1 = std::min(side - 1, static_cast<int>(static_cast<float>((cx + 1) * cells) * texels) + 1);
+                const int z0 = std::max(0, static_cast<int>(static_cast<float>(cz * cells) * texels) - 1);
+                const int z1 = std::min(side - 1, static_cast<int>(static_cast<float>((cz + 1) * cells) * texels) + 1);
+                bool edge = false;
+                for (int z = z0; z <= z1 && !edge; ++z)
+                {
+                    for (int x = x0; x <= x1 && !edge; ++x)
+                    {
+                        edge = source.holes[static_cast<size_t>(z) * side + x] >= 64;
+                    }
+                }
+                mesh.chunks[static_cast<size_t>(cz) * mesh.chunksAcross + cx].holeEdge = edge ? 1 : 0;
+            }
+        }
+    }
     out.Adopt(std::move(mesh), std::move(heights), source.height, layers, std::move(map), std::move(grain));
+    if (anyHole)
+    {
+        out.AdoptHoles(std::move(coverage), side);
+    }
     return true;
 }
 

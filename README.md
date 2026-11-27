@@ -85,7 +85,11 @@ vertices' colours.
 The Holes brush paints a mask the size of the weights. The bake cuts the
 cells a hole covers wholly out of the mesh, at every level of detail: where a
 coarser cell holds part of a hole it is drawn with the finest cells there,
-so the hole keeps its shape from any distance. The pieces' skirts, which hide
+so the hole keeps its shape from any distance. The cells along a hole's
+edge are cut finer, as painted, by an alpha test: the pieces holding part of a
+hole draw with a second material whose texture is the mask (ALPHA8, 0 where
+the ground is open), after every other piece, so the rest of the ground keeps
+the GPU skipping what it hides. The pieces' skirts, which hide
 the cracks between pieces at different levels, hang only as deep as the
 pieces beside them stray, and none hangs from an edge whose ground is all
 hole, so a way into a cave is clear.

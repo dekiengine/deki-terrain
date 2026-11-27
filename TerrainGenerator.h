@@ -78,6 +78,9 @@ struct TerrainChunk
     // How far, at most, the level's ground is above or below the finest, in
     // the object's units.
     float error[kMaxLevels] = {};
+    // Whether part of a hole lies in it: drawn alpha tested, after the rest.
+    uint8_t holeEdge = 0;
+    uint8_t padding[3] = {};
 };
 
 /// A made piece of ground. Owns its buffers.

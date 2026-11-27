@@ -438,6 +438,39 @@ TEST(TerrainFiles, AHoleIsCutFromTheGround)
     }
 }
 
+TEST(TerrainFiles, AHolesEdgeIsCutByItsMask)
+{
+    TerrainSource s = Ground(65, 0.2f, false);
+    // A hole in the first piece's corner only.
+    for (int y = 2; y < 10; ++y)
+    {
+        for (int x = 2; x < 10; ++x)
+        {
+            s.holes[static_cast<size_t>(y) * s.weightSide + x] = 255;
+        }
+    }
+    TerrainAsset baked;
+    ASSERT_TRUE(BakeTerrain(s, nullptr, baked));
+    ASSERT_TRUE(baked.Holes().Valid()) << "the mask, for the alpha test";
+    EXPECT_EQ(baked.Holes().format, Deki3D::TexelFormat::ALPHA8);
+    EXPECT_EQ(baked.Holes().pixels[static_cast<size_t>(5) * s.weightSide + 5], 0) << "open in the hole";
+    EXPECT_EQ(baked.Holes().pixels[static_cast<size_t>(40) * s.weightSide + 40], 255) << "ground elsewhere";
+    const TerrainMesh& mesh = baked.Mesh();
+    EXPECT_EQ(mesh.chunks[0].holeEdge, 1) << "the piece with the hole";
+    EXPECT_EQ(mesh.chunks[mesh.ChunkCount() - 1].holeEdge, 0) << "a piece far from it";
+
+    Deki::Buffer<uint8_t> file;
+    ASSERT_TRUE(baked.Encode(file));
+    TerrainAsset loaded;
+    ASSERT_TRUE(loaded.LoadFromMemory(file.Data(), file.Count()));
+    EXPECT_TRUE(loaded.Holes().Valid());
+    EXPECT_EQ(loaded.Mesh().chunks[0].holeEdge, 1);
+
+    TerrainAsset whole;
+    ASSERT_TRUE(BakeTerrain(Ground(65, 0.2f, false), nullptr, whole));
+    EXPECT_FALSE(whole.Holes().Valid()) << "no holes, no mask";
+}
+
 TEST(TerrainFiles, AHeightmapIsReadBetweenItsPixels)
 {
     // A 3 x 2 ramp, dark on the left and light on the right.

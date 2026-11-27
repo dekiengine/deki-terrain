@@ -107,7 +107,9 @@ private:
     Deki::Buffer<int8_t> m_Levels;
     // The order the pieces are drawn in: which piece each submesh is.
     Deki::Buffer<uint16_t> m_Order;
-    Deki3D::Material3D m_Material;
+    // The ground's, and the same alpha tested by the holes for the pieces
+    // that hold part of one, drawn after the rest.
+    Deki3D::Material3D m_Materials[2];
     // The shader textures of its own, and the sprites they were made from.
     Deki3D::Texture3D m_Extra[kExtraTextures];
     const Deki2D::Sprite* m_ExtraFrom[kExtraTextures] = {};

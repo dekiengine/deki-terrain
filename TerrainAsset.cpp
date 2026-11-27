@@ -102,6 +102,7 @@ void TerrainAsset::Clear()
     m_Heights = TerrainHeights{};
     m_Map = Image{};
     m_Grain = Image{};
+    m_Holes = Image{};
     MakeTextures();
 }
 
@@ -126,6 +127,13 @@ void TerrainAsset::MakeTextures()
     };
     make(m_Map, m_MapTexture);
     make(m_Grain, m_GrainTexture);
+    make(m_Holes, m_HolesTexture);
+    // Its edge read between texels, without mipmaps: the alpha test cuts
+    // where it crosses half way.
+    if (m_HolesTexture.Valid())
+    {
+        m_HolesTexture.filter = Deki::TextureFilter::Bilinear;
+    }
     m_Revision = Deki3D::NextRevision();
 }
 
@@ -156,6 +164,20 @@ void TerrainAsset::Adopt(TerrainMesh&& mesh, TerrainHeights&& heights, float hei
     MakeTextures();
 }
 
+void TerrainAsset::AdoptHoles(Deki::Buffer<uint8_t>&& coverage, int32_t side)
+{
+    m_Holes = Image{};
+    if (side > 0 && coverage.Count() == static_cast<size_t>(side) * side)
+    {
+        m_Holes.header.width = side;
+        m_Holes.header.height = side;
+        m_Holes.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::ALPHA8);
+        m_Holes.header.bytes = static_cast<uint32_t>(coverage.Count());
+        m_Holes.pixels = std::move(coverage);
+    }
+    MakeTextures();
+}
+
 bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void* user) const
 {
     if (!Valid())
@@ -165,6 +187,7 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     // The images in the target's format.
     Image map;
     Image grain;
+    Image holes;
     const auto convert = [&](const Image& from, Image& to)
     {
         to.header = from.header;
@@ -189,7 +212,7 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
         std::memcpy(to.pixels.Data(), from.pixels.Data(), from.pixels.Count());
         return true;
     };
-    if (!convert(m_Map, map) || !convert(m_Grain, grain))
+    if (!convert(m_Map, map) || !convert(m_Grain, grain) || !convert(m_Holes, holes))
     {
         return false;
     }
@@ -213,6 +236,7 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     header.chunkCount = m_Mesh.ChunkCount();
     header.map = map.header;
     header.grain = grain.header;
+    header.holes = holes.header;
 
     // The heights as samples.
     const size_t corners = static_cast<size_t>(m_Heights.resolution) * m_Heights.resolution;
@@ -236,6 +260,7 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     writer.Count(corners * sizeof(uint16_t));
     writer.Count(map.pixels.Count());
     writer.Count(grain.pixels.Count());
+    writer.Count(holes.pixels.Count());
     if (!writer.Start())
     {
         return false;
@@ -248,6 +273,7 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     writer.Write(samples.Data(), corners * sizeof(uint16_t));
     writer.Write(map.pixels.Data(), map.pixels.Count());
     writer.Write(grain.pixels.Data(), grain.pixels.Count());
+    writer.Write(holes.pixels.Data(), holes.pixels.Count());
     return true;
 }
 
@@ -296,7 +322,7 @@ bool TerrainAsset::LoadFromMemory(const uint8_t* data, size_t size)
         }
         return out.pixels.Allocate(h.bytes, memory) && reader.Read(out.pixels.Data(), h.bytes);
     };
-    ok = ok && image(header.map, m_Map) && image(header.grain, m_Grain);
+    ok = ok && image(header.map, m_Map) && image(header.grain, m_Grain) && image(header.holes, m_Holes);
     if (!ok)
     {
         return Fail("the file ends before the terrain does");

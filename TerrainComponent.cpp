@@ -100,7 +100,8 @@ void TerrainComponent::Refresh()
     m_Asset = asset;
     m_AssetRevision = revision;
     m_Mesh = Deki3D::Mesh3D{};
-    m_Material = Deki3D::Material3D{};
+    m_Materials[0] = Deki3D::Material3D{};
+    m_Materials[1] = Deki3D::Material3D{};
     if (!asset)
     {
         return;
@@ -120,6 +121,14 @@ float TerrainComponent::HeightAt(float x, float z)
 void TerrainComponent::PointPieces()
 {
     const TerrainMesh& ground = *Ground();
+    // The pieces holding part of a hole after the rest, in the order they
+    // had: alpha tested, they would keep the GPU from skipping what they hide.
+    const bool holes = !m_Editing && m_Asset && m_Asset->Holes().Valid();
+    if (holes)
+    {
+        std::stable_partition(m_Order.Data(), m_Order.Data() + m_Order.Count(),
+                              [&](uint16_t c) { return ground.chunks[c].holeEdge == 0; });
+    }
     for (uint32_t s = 0; s < ground.ChunkCount(); ++s)
     {
         const uint16_t c = m_Order[s];
@@ -127,6 +136,7 @@ void TerrainComponent::PointPieces()
         const int8_t level = m_Levels[c];
         m_Pieces[s].firstIndex = level >= 0 ? chunk.firstIndex[level] : 0;
         m_Pieces[s].indexCount = level >= 0 ? chunk.indexCount[level] : 0;
+        m_Pieces[s].materialIndex = holes && chunk.holeEdge ? 1 : 0;
     }
 }
 
@@ -200,10 +210,12 @@ uint32_t TerrainComponent::FinestTriangles() const
 
 void TerrainComponent::RefreshTextures()
 {
-    for (const Deki3D::Texture3D*& texture : m_Material.shaderTextures)
+    Deki3D::Material3D& ground = m_Materials[0];
+    for (const Deki3D::Texture3D*& texture : ground.shaderTextures)
     {
         texture = nullptr;
     }
+    m_Materials[1] = Deki3D::Material3D{};
     // While a brush works, the vertices' colours alone: the images are the
     // terrain as it was.
     if (!m_Asset || m_Editing)
@@ -213,11 +225,11 @@ void TerrainComponent::RefreshTextures()
     // The terrain's own images: uTexture1 and uTexture2.
     if (m_Asset->Map().Valid())
     {
-        m_Material.shaderTextures[0] = &m_Asset->Map();
+        ground.shaderTextures[0] = &m_Asset->Map();
     }
     if (m_Asset->Grain().Valid())
     {
-        m_Material.shaderTextures[1] = &m_Asset->Grain();
+        ground.shaderTextures[1] = &m_Asset->Grain();
     }
     // The ones the scene gives it: uTexture3 to uTexture6.
     const Deki::AssetRef<Deki2D::Sprite>* refs[kExtraTextures] = { &shaderTexture3, &shaderTexture4, &shaderTexture5,
@@ -245,7 +257,14 @@ void TerrainComponent::RefreshTextures()
             texture.filter = Deki::TextureFilter::Trilinear;
             texture.revision = Deki3D::NextRevision();
         }
-        m_Material.shaderTextures[2 + i] = &m_Extra[i];
+        ground.shaderTextures[2 + i] = &m_Extra[i];
+    }
+    // The pieces at a hole's edge: the same, cut where the ground is open.
+    m_Materials[1] = ground;
+    if (m_Asset->Holes().Valid())
+    {
+        m_Materials[1].texture = &m_Asset->Holes();
+        m_Materials[1].alphaTest = true;
     }
 }
 
@@ -253,8 +272,8 @@ const Deki3D::Material3D* TerrainComponent::ProvideMaterials(uint16_t& outCount)
 {
     Refresh();
     RefreshTextures();
-    outCount = Ground() ? 1 : 0;
-    return &m_Material;
+    outCount = Ground() ? (!m_Editing && m_Asset && m_Asset->Holes().Valid() ? 2 : 1) : 0;
+    return m_Materials;
 }
 
 }  // namespace DekiTerrain

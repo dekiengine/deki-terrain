@@ -11,6 +11,9 @@
 //                  faces, and the base layers' shares (TerrainTextures.h)
 //   the grain      the base layers' photos against their averages, when the
 //                  terrain bakes it
+//   the holes      where the ground is open, as coverage (ALPHA8: 0 open),
+//                  when it has any; pieces holding part of a hole say so
+//                  (TerrainChunk::holeEdge), to draw them alpha tested
 //
 // What a shader makes of them is the shader's: the terrain hands them over
 // (TerrainComponent), terrain.shader is one way to draw them. The images are
@@ -31,7 +34,7 @@
 namespace DekiTerrain
 {
 
-constexpr uint32_t kTerrainAssetVersion = 1;
+constexpr uint32_t kTerrainAssetVersion = 2;  // 2: the hole mask, pieces' holeEdge
 
 /// One image of a baked terrain, as it is stored.
 struct TerrainImageHeader
@@ -64,6 +67,7 @@ struct TerrainAssetHeader
     uint32_t chunkCount = 0;
     TerrainImageHeader map;
     TerrainImageHeader grain;  // empty when the terrain bakes none
+    TerrainImageHeader holes;  // empty when the ground has none
 };
 
 class DEKI_TERRAIN_API TerrainAsset
@@ -83,6 +87,9 @@ public:
     /// RGBA8888; `grain` empty for none.
     void Adopt(TerrainMesh&& mesh, TerrainHeights&& heights, float height, int32_t layerCount,
                Deki::Buffer<uint8_t>&& map, Deki::Buffer<uint8_t>&& grain);
+    /// Takes the ground's coverage, `side` a side, a byte a texel, 0 where
+    /// it is open (ALPHA8).
+    void AdoptHoles(Deki::Buffer<uint8_t>&& coverage, int32_t side);
 
     /// The file LoadFromMemory reads. `encode`, when given, turns an RGBA8888
     /// image into another format for the target (ETC2 with its mipmaps); it
@@ -100,6 +107,7 @@ public:
     /// The images as the GPU takes them; Valid() is false for a missing one.
     const Deki3D::Texture3D& Map() const { return m_MapTexture; }
     const Deki3D::Texture3D& Grain() const { return m_GrainTexture; }
+    const Deki3D::Texture3D& Holes() const { return m_HolesTexture; }
 
     /// Changes whenever the terrain is loaded or adopted again.
     uint32_t Revision() const { return m_Revision; }
@@ -121,8 +129,10 @@ private:
     int32_t m_LayerCount = 0;
     Image m_Map;
     Image m_Grain;
+    Image m_Holes;
     Deki3D::Texture3D m_MapTexture;
     Deki3D::Texture3D m_GrainTexture;
+    Deki3D::Texture3D m_HolesTexture;
     uint32_t m_Revision = 0;
 };
 

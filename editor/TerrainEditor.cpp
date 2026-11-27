@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1264,6 +1265,15 @@ REGISTER_EDITOR(CreateTerrainTool)
 // The bake, for the editor's cache and for each build
 // ---------------------------------------------------------------------------
 
+/// Whether the baked file at `path` is of the version this package reads.
+bool CachedIsCurrent(const std::string& path)
+{
+    TerrainAssetHeader header;
+    std::ifstream in(path, std::ios::binary);
+    in.read(reinterpret_cast<char*>(&header), sizeof(header));
+    return in && std::memcmp(header.magic, "DTRB", 4) == 0 && header.version == kTerrainAssetVersion;
+}
+
 struct TerrainAssetRegistrar
 {
     TerrainAssetRegistrar()
@@ -1276,7 +1286,9 @@ struct TerrainAssetRegistrar
                     ".terrain",
                     [](const AssetCacheContext& ctx)
                     {
-                        if (ctx.hasCachedVersion && ctx.cacheIsFresh)
+                        // Fresh, and baked by this version of the package: a
+                        // newer one bakes a format the old cache is not.
+                        if (ctx.hasCachedVersion && ctx.cacheIsFresh && CachedIsCurrent(ctx.cachePath))
                         {
                             return AssetCacheResult::Cached;
                         }
