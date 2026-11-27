@@ -8,8 +8,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace
@@ -167,6 +170,91 @@ TEST(TerrainGenerator, GroundFacesUpAndSkirtsFaceOut)
                     ASSERT_NEAR(facing.y, 0.0f, 1e-3f);
                     ASSERT_GT(facing.x * (centre.x - middle.x) + facing.z * (centre.z - middle.z), 0.0f);
                 }
+            }
+        }
+    }
+}
+
+TEST(TerrainGenerator, NoCrackOpensRoundAHole)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    const int n = heights.resolution;
+    const int cells = n - 1;
+    // A round hole, its edge through coarse cells of every level.
+    std::vector<uint8_t> holes(static_cast<size_t>(cells) * cells, 0);
+    for (int z = 0; z < cells; ++z)
+    {
+        for (int x = 0; x < cells; ++x)
+        {
+            const float dx = static_cast<float>(x) - 21.3f;
+            const float dz = static_cast<float>(z) - 37.6f;
+            holes[static_cast<size_t>(z) * cells + x] = dx * dx + dz * dz < 9.7f * 9.7f ? 1 : 0;
+        }
+    }
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh, holes.data()));
+    const auto hole = [&](int x, int z)
+    { return x >= 0 && z >= 0 && x < cells && z < cells && holes[static_cast<size_t>(z) * cells + x] != 0; };
+    for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
+    {
+        const TerrainChunk& chunk = mesh.chunks[c];
+        const int x0 = static_cast<int>(c % mesh.chunksAcross) * mesh.chunkCells;
+        const int z0 = static_cast<int>(c / mesh.chunksAcross) * mesh.chunkCells;
+        for (int level = 0; level < mesh.levels; ++level)
+        {
+            // Each ground edge with how many triangles share it.
+            std::vector<std::pair<uint64_t, int>> edges;
+            for (uint32_t i = 0; i < chunk.groundCount[level]; i += 3)
+            {
+                const uint32_t* t = &mesh.indices[chunk.firstIndex[level] + i];
+                for (int e = 0; e < 3; ++e)
+                {
+                    const uint32_t a = std::min(t[e], t[(e + 1) % 3]);
+                    const uint32_t b = std::max(t[e], t[(e + 1) % 3]);
+                    edges.emplace_back((static_cast<uint64_t>(a) << 32) | b, 1);
+                }
+            }
+            std::sort(edges.begin(), edges.end());
+            for (size_t i = 0; i < edges.size(); ++i)
+            {
+                if ((i > 0 && edges[i - 1].first == edges[i].first) ||
+                    (i + 1 < edges.size() && edges[i + 1].first == edges[i].first))
+                {
+                    continue;
+                }
+                // An edge of one triangle: on the piece's border, or along
+                // the hole, open all the way down one side. Anything else is
+                // a crack.
+                const int a = static_cast<int>(edges[i].first >> 32);
+                const int b = static_cast<int>(edges[i].first & 0xFFFFFFFFu);
+                const int ax = a % n, az = a / n, bx = b % n, bz = b / n;
+                const bool border = (ax == bx && (ax == x0 || ax == x0 + mesh.chunkCells)) ||
+                                    (az == bz && (az == z0 || az == z0 + mesh.chunkCells));
+                bool before = ax == bx || az == bz;
+                bool after = before;
+                for (int t = std::min(az, bz); ax == bx && t < std::max(az, bz); ++t)
+                {
+                    before = before && hole(ax - 1, t);
+                    after = after && hole(ax, t);
+                }
+                for (int t = std::min(ax, bx); az == bz && t < std::max(ax, bx); ++t)
+                {
+                    before = before && hole(t, az - 1);
+                    after = after && hole(t, az);
+                }
+                const bool besideHole = before || after;
+                ASSERT_TRUE(border || besideHole) << "a crack at level " << level << " from (" << ax << ", " << az
+                                                  << ") to (" << bx << ", " << bz << ")";
+            }
+            for (uint32_t i = 0; i < chunk.groundCount[level]; i += 3)
+            {
+                const uint32_t at = chunk.firstIndex[level] + i;
+                const Deki::Vector3& a = mesh.vertices[mesh.indices[at]].position;
+                const Deki::Vector3 u = mesh.vertices[mesh.indices[at + 1]].position - a;
+                const Deki::Vector3 v = mesh.vertices[mesh.indices[at + 2]].position - a;
+                ASSERT_GT(u.z * v.x - u.x * v.z, 0.0f) << "faces up";
             }
         }
     }

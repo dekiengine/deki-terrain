@@ -10,21 +10,25 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   heights, holes, layers and painted weights; the Terrain's Inspector edits
   it (New terrain, Ground, Layers, Generator, Paint By Rules), each change an
   Undo step, and the editor bakes it into the asset cache and per target at
-  export. A game only loads it: nothing is made when a scene starts.
+  export. A game only loads it: nothing is made when a scene starts. A bake
+  from an older version of the package is baked again when it is rebuilt.
 - **Layers, not grass, earth, rock and snow.** Up to 64, each a photo. Every
   layer's colour reaches the ground map; the first four are the base, their
-  shares in its spare channels and their grain one image.
+  shares in its spare channels and their grain one image. Past four, an
+  index of each spot's two strongest layers and an array of every layer's
+  grain: one read more a pixel, whatever the number.
 - **Any shader.** The terrain hands a shader the ground map, the grain and
   four textures of its own (documented in the README); terrain.shader is one
   way to draw it, its side-projected layers chosen by `uParams.y`.
-- **Holes**, cut from the mesh, keeping their shape at every level of detail,
-  their edges cut as painted by an alpha test on only the pieces that hold one.
+- **Holes**, cut from the mesh, keeping their shape at every level of detail
+  with no crack beside them, their edges cut as painted by an alpha test on
+  only the pieces that hold one.
 - **`terrain_create`**, a tool that makes a `.terrain` file.
 - **Brushes.** Raise and lower, Smooth, Flatten, Paint a layer and cut Holes,
   in the Scene view's 3D view, each stroke one step of Undo, the ground drawn
   as it changes and baked when the stroke ends.
-- **Skirts only as deep as needed**, from the pieces beside each corner, and
-  none where the ground is all hole.
+- **Skirts only as deep as needed**: as far as the two pieces beside each
+  corner can stray between them, and none where the ground is all hole.
 - **Heightmaps.** Import Heightmap, and `terrain_create`'s `heightmap`, take the heights
   from a greyscale image; a 16-bit PNG keeps its 65,536 levels.
 - **Terrain.** A component that makes ground from a few numbers and gives it

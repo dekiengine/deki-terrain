@@ -453,4 +453,76 @@ bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float 
     return true;
 }
 
+bool BuildLayerIndex(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
+{
+    const int side = spec.weightSide;
+    const int layers = spec.layerCount;
+    if (!spec.weights || side < 2 || layers < 1 || layers > kMaxTerrainLayers)
+    {
+        return false;
+    }
+    const size_t texels = static_cast<size_t>(side) * side;
+    if (!out.Allocate(texels * 4, Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room for the layers' index, %d x %d", side, side);
+        return false;
+    }
+    // Weight texel i lies at i / (side - 1) of the ground; index texel i is
+    // read from i / side to (i + 1) / side.
+    const auto nearest = [side](size_t i)
+    {
+        const float at = (static_cast<float>(i) + 0.5f) * static_cast<float>(side - 1) / static_cast<float>(side);
+        return std::min(static_cast<size_t>(side - 1), static_cast<size_t>(at + 0.5f));
+    };
+    for (size_t t = 0; t < texels; ++t)
+    {
+        const size_t from = nearest(t / side) * side + nearest(t % side);
+        const uint8_t* w = spec.weights + from * layers;
+        int first = 0, second = -1;
+        for (int l = 1; l < layers; ++l)
+        {
+            if (w[l] > w[first])
+            {
+                second = first;
+                first = l;
+            }
+            else if (second < 0 || w[l] > w[second])
+            {
+                second = l;
+            }
+        }
+        const float a = w[first];
+        const float b = second >= 0 ? static_cast<float>(w[second]) : 0.0f;
+        uint8_t* texel = out.Data() + t * 4;
+        texel[0] = static_cast<uint8_t>(first);
+        texel[1] = static_cast<uint8_t>(b > 0.0f ? second : first);
+        texel[2] = a + b > 0.0f ? Byte(b / (a + b)) : 0;
+        texel[3] = 255;
+    }
+    return true;
+}
+
+bool BuildGrainArray(const GroundPhoto* photos, int count, Deki::Buffer<uint8_t>& out)
+{
+    constexpr size_t kTexels = static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide;
+    if (count < 1 || count > kMaxTerrainLayers || !out.Allocate(kTexels * count, Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room for the layers' grain, %d images", count);
+        return false;
+    }
+    for (int layer = 0; layer < count; ++layer)
+    {
+        uint8_t* image = out.Data() + kTexels * layer;
+        if (photos && photos[layer].grain.Count() == kTexels)
+        {
+            std::memcpy(image, photos[layer].grain.Data(), kTexels);
+        }
+        else
+        {
+            std::memset(image, 128, kTexels);
+        }
+    }
+    return true;
+}
+
 }  // namespace DekiTerrain

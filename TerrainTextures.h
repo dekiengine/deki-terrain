@@ -97,6 +97,21 @@ struct GroundMapSpec
     const float (*average)[3] = nullptr;
 };
 
+/// Past the base, each texel's two strongest layers, for the grain: RGBA8888,
+/// `spec.weightSide` a side, red the strongest's number, green the next's
+/// (the strongest again where it is alone), blue how much of the two is the
+/// next (0 to 255), alpha 255. Read texel by texel, not between: numbers do
+/// not blend. Texel i holds the weights nearest (i + 0.5) / side of the
+/// ground, so a shader reads it at the ground's u and v as they are. False
+/// when there are no weights or no memory for it.
+DEKI_TERRAIN_API bool BuildLayerIndex(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out);
+
+/// Every layer's grain, a layer an image, `count` images of
+/// kGroundPhotoSide a side one below the other, a byte a texel (ALPHA8): a
+/// shader reads it as an array, a layer by its number. A photo without
+/// grain is half way. False when there is no memory for it.
+DEKI_TERRAIN_API bool BuildGrainArray(const GroundPhoto* photos, int count, Deki::Buffer<uint8_t>& out);
+
 /// The ground map, RGBA8888, kGroundMapWidth by kGroundMapHeight. On the left
 /// the colour every layer mixes to times the ground's shade (over
 /// kGroundShadeRange), and layer 1's share; on the right the ground's

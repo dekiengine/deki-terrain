@@ -32,6 +32,7 @@
 #include <deki-editor/EditorRegistry.h>
 #include <deki-editor/EditorUI.h>
 #include <deki-editor/Localization.h>
+#include <deki-editor/Paths.h>
 #include <deki-editor/SceneView.h>
 #include <deki-editor/TextureImporter.h>
 #include <deki/LogSystem.h>
@@ -1274,6 +1275,43 @@ bool CachedIsCurrent(const std::string& path)
     return in && std::memcmp(header.magic, "DTRB", 4) == 0 && header.version == kTerrainAssetVersion;
 }
 
+/// Bakes again every terrain whose cache an older version of the package
+/// baked. A package rebuilt while the editor is open reads only its own
+/// format, and the pipeline looks at a cache again only when its source
+/// changes: without this the ground would be gone until the editor reopened.
+void RebakeStale(AssetPipeline* pipeline)
+{
+    const std::string& projectPath = pipeline->GetProjectPath();
+    if (projectPath.empty())
+    {
+        return;
+    }
+    std::error_code ec;
+    for (const char* root : { "assets", "packages" })
+    {
+        for (auto it = fs::recursive_directory_iterator(fs::path(projectPath) / root, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        {
+            if (it->path().extension() != ".terrain" || !it->is_regular_file(ec))
+            {
+                continue;
+            }
+            const std::string relative = fs::relative(it->path(), projectPath, ec).generic_string();
+            const std::string guid = AssetDatabase::AssetPathToGUID(relative);
+            const std::string cache = guid.empty() ? std::string() : GetCachePath(projectPath, guid);
+            // Baked here and now, before the scene loads it again: the
+            // pipeline would skip it, as the package's asset type registers
+            // after this runs.
+            std::string error;
+            if (!cache.empty() && fs::exists(cache, ec) && !CachedIsCurrent(cache) &&
+                !BakeFile(it->path().string(), projectPath, cache, error))
+            {
+                DEKI_LOG_WARNING("deki-terrain: %s: %s", relative.c_str(), error.c_str());
+            }
+        }
+    }
+}
+
 struct TerrainAssetRegistrar
 {
     TerrainAssetRegistrar()
@@ -1336,6 +1374,7 @@ struct TerrainAssetRegistrar
                                                           }
                                                           return files;
                                                       });
+                RebakeStale(pipeline);
             });
     }
 };

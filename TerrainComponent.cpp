@@ -215,6 +215,7 @@ void TerrainComponent::RefreshTextures()
     {
         texture = nullptr;
     }
+    ground.shaderArray = nullptr;
     m_Materials[1] = Deki3D::Material3D{};
     // While a brush works, the vertices' colours alone: the images are the
     // terrain as it was.
@@ -230,6 +231,13 @@ void TerrainComponent::RefreshTextures()
     if (m_Asset->Grain().Valid())
     {
         ground.shaderTextures[1] = &m_Asset->Grain();
+    }
+    // Past four layers: uTexture2 is each texel's two strongest, the grain
+    // the array (uTextureArray), a layer an image.
+    if (m_Asset->LayerIndex().Valid() && m_Asset->GrainArray().Valid())
+    {
+        ground.shaderTextures[1] = &m_Asset->LayerIndex();
+        ground.shaderArray = &m_Asset->GrainArray();
     }
     // The ones the scene gives it: uTexture3 to uTexture6.
     const Deki::AssetRef<Deki2D::Sprite>* refs[kExtraTextures] = { &shaderTexture3, &shaderTexture4, &shaderTexture5,

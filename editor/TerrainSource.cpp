@@ -322,8 +322,14 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
     spec.average = averages;
     Deki::Buffer<uint8_t> map;
     Deki::Buffer<uint8_t> grain;
-    if (!BuildGroundMap(spec, map) ||
-        (source.bakeGrain && !BuildGroundGrain(made.data(), std::min(layers, kBaseLayers), grain)))
+    // The grain: with the base layers alone one image, a layer a channel;
+    // past them an index and an array, a layer an image.
+    const bool many = layers > kBaseLayers;
+    Deki::Buffer<uint8_t> index;
+    Deki::Buffer<uint8_t> grainArray;
+    if (!BuildGroundMap(spec, map) || (source.bakeGrain && !many && !BuildGroundGrain(made.data(), layers, grain)) ||
+        (source.bakeGrain && many &&
+         (!BuildLayerIndex(spec, index) || !BuildGrainArray(made.data(), layers, grainArray))))
     {
         return false;
     }
@@ -367,6 +373,10 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
         }
     }
     out.Adopt(std::move(mesh), std::move(heights), source.height, layers, std::move(map), std::move(grain));
+    if (source.bakeGrain && many)
+    {
+        out.AdoptLayers(std::move(index), source.weightSide, std::move(grainArray));
+    }
     if (anyHole)
     {
         out.AdoptHoles(std::move(coverage), side);

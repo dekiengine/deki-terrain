@@ -35,7 +35,8 @@ public:
 
     DEKI_GROUP("Shader")
     DEKI_TOOLTIP("A texture of your own for the Mesh's shader, as uTexture3. The terrain gives it uTexture1, the "
-                 "ground map, and uTexture2, the grain.")
+                 "ground map, and uTexture2, the grain; past four layers uTexture2 is each texel's two strongest "
+                 "layers and uTextureArray their grain.")
     DEKI_EXPORT
     Deki::AssetRef<Deki2D::Sprite> shaderTexture3;
 

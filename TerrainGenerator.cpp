@@ -505,14 +505,48 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             default: return holesInRect(x1 - 1, z0 + t, 1, s) < s;
         }
     };
-    // The cells a coarse cell of `s` is drawn as: itself, none, or the finest
-    // cells round a hole.
-    const auto cellsOf = [&](int x, int z, int s, auto&& quad)
+    // Whether a coarse cell of `s` holds part of a hole, so is drawn as its
+    // finest cells.
+    const auto split = [&](int x, int z, int s)
+    {
+        const int in = holesIn(x, z, s);
+        return in > 0 && in < s * s;
+    };
+    // Which sides of a whole cell meet a split one in the same piece: 1 the
+    // left (-x), 2 the far (+z), 4 the right (+x), 8 the near (-z). Those
+    // sides take the split cell's corners too, or a crack opens along them.
+    const auto splitSides = [&](int x, int z, int s)
+    {
+        if (!holes || s < 2)
+        {
+            return 0;
+        }
+        const int px = x / chunkCells * chunkCells;
+        const int pz = z / chunkCells * chunkCells;
+        int sides = 0;
+        sides |= x - s >= px && split(x - s, z, s) ? 1 : 0;
+        sides |= z + s < pz + chunkCells && split(x, z + s, s) ? 2 : 0;
+        sides |= x + s < px + chunkCells && split(x + s, z, s) ? 4 : 0;
+        sides |= z - s >= pz && split(x, z - s, s) ? 8 : 0;
+        return sides;
+    };
+    // The cells a coarse cell of `s` is drawn as: itself (as a fan from its
+    // middle when a side meets a split cell), none, or the finest cells round
+    // a hole.
+    const auto cellsOf = [&](int x, int z, int s, auto&& quad, auto&& fan)
     {
         const int in = holesIn(x, z, s);
         if (in == 0)
         {
-            quad(x, z, s);
+            const int sides = splitSides(x, z, s);
+            if (sides != 0)
+            {
+                fan(x, z, s, sides);
+            }
+            else
+            {
+                quad(x, z, s);
+            }
         }
         else if (in < s * s)
         {
@@ -528,6 +562,44 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             }
         }
     };
+    // The stretches of skirt along a piece's edge from t to t + s: one, or
+    // where the cell inside it is split, one a finest cell, so the skirt
+    // follows the ground's edge.
+    const auto skirtSpans = [&](int edge, int x0, int z0, int t, int s, auto&& span)
+    {
+        int cx = x0 + t;
+        int cz = z0 + t;
+        switch (edge)
+        {
+            case 0: cz = z0; break;
+            case 1: cz = z0 + chunkCells - s; break;
+            case 2: cx = x0; break;
+            default: cx = x0 + chunkCells - s; break;
+        }
+        if (holes && s > 1 && split(cx, cz, s))
+        {
+            for (int f = t; f < t + s; ++f)
+            {
+                if (skirted(edge, x0, z0, f, 1))
+                {
+                    span(f, 1);
+                }
+            }
+        }
+        else if (skirted(edge, x0, z0, t, s))
+        {
+            span(t, s);
+        }
+    };
+    const auto fanCorners = [](int s, int sides)
+    {
+        int count = 4;
+        for (int side = 1; side <= 8; side <<= 1)
+        {
+            count += (sides & side) ? s - 1 : 0;
+        }
+        return count;
+    };
     size_t indexTotal = 0;
     for (int level = 0; level < levels; ++level)
     {
@@ -540,7 +612,7 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
                 {
                     for (int edge = 0; edge < 4; ++edge)
                     {
-                        indexTotal += skirted(edge, cx * chunkCells, cz * chunkCells, t, s) ? 6 : 0;
+                        skirtSpans(edge, cx * chunkCells, cz * chunkCells, t, s, [&](int, int) { indexTotal += 6; });
                     }
                 }
             }
@@ -549,7 +621,9 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
         {
             for (int x = 0; x < cellsAcross; x += s)
             {
-                cellsOf(x, z, s, [&](int, int, int) { indexTotal += 6; });
+                cellsOf(
+                    x, z, s, [&](int, int, int) { indexTotal += 6; },
+                    [&](int, int, int q, int sides) { indexTotal += 3 * static_cast<size_t>(fanCorners(q, sides)); });
             }
         }
     }
@@ -657,18 +731,23 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
     // as the pieces it hangs between stray at their coarsest, so no crack
     // shows; and no deeper, for through a hole into a cave the ground's
     // underside shows, and a skirt there would stand in it.
-    const float skirtDepth = deepest + step;
+    const float skirtDepth = 2.0f * deepest + step;
+    // Two pieces side by side can stray opposite ways, so the gap between
+    // them is up to both their strays: the two largest round the corner.
     const auto depthAt = [&](int x, int z)
     {
         float most = 0.0f;
+        float next = 0.0f;
         for (int cz = std::max(0, (z - 1) / chunkCells); cz <= std::min(across - 1, z / chunkCells); ++cz)
         {
             for (int cx = std::max(0, (x - 1) / chunkCells); cx <= std::min(across - 1, x / chunkCells); ++cx)
             {
-                most = std::max(most, out.chunks[static_cast<size_t>(cz) * across + cx].error[levels - 1]);
+                const float error = out.chunks[static_cast<size_t>(cz) * across + cx].error[levels - 1];
+                next = std::max(next, std::min(most, error));
+                most = std::max(most, error);
             }
         }
-        return most + step * 0.25f;
+        return most + next + step * 0.25f;
     };
     size_t nextSkirt = gridCorners;
     for (int z = 0; z < n; ++z)
@@ -732,37 +811,96 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
                         triangle(b, c, d);
                     }
                 };
+                // A whole cell with the corners of the split cells beside
+                // it: a fan from its middle round all of them, in the same
+                // turn as quad's triangles.
+                const auto fan = [&](int x, int z, int q, int sides)
+                {
+                    const uint32_t middle = corner(x + q / 2, z + q / 2);
+                    uint32_t first = 0;
+                    uint32_t last = 0;
+                    bool started = false;
+                    const auto to = [&](int px, int pz)
+                    {
+                        const uint32_t p = corner(px, pz);
+                        if (started)
+                        {
+                            triangle(middle, last, p);
+                        }
+                        else
+                        {
+                            first = p;
+                            started = true;
+                        }
+                        last = p;
+                    };
+                    for (int i = 0; i < q; ++i)
+                    {
+                        if (i == 0 || (sides & 1))
+                        {
+                            to(x, z + i);
+                        }
+                    }
+                    for (int i = 0; i < q; ++i)
+                    {
+                        if (i == 0 || (sides & 2))
+                        {
+                            to(x + i, z + q);
+                        }
+                    }
+                    for (int i = 0; i < q; ++i)
+                    {
+                        if (i == 0 || (sides & 4))
+                        {
+                            to(x + q, z + q - i);
+                        }
+                    }
+                    for (int i = 0; i < q; ++i)
+                    {
+                        if (i == 0 || (sides & 8))
+                        {
+                            to(x + q - i, z);
+                        }
+                    }
+                    triangle(middle, last, first);
+                };
                 for (int z = z0; z < z1; z += s)
                 {
                     for (int x = x0; x < x1; x += s)
                     {
-                        cellsOf(x, z, s, quad);
+                        cellsOf(x, z, s, quad, fan);
                     }
                 }
                 chunk.groundCount[level] = static_cast<uint32_t>(k) - chunk.firstIndex[level];
+                // Along the near edge (z0), facing -z; the far edge (z1), +z;
+                // the left (x0), -x; the right (x1), +x.
+                const auto hang = [&](int edge, int t, int q)
+                {
+                    switch (edge)
+                    {
+                        case 0:
+                            triangle(corner(x0 + t, z0), corner(x0 + t + q, z0), skirt(x0 + t, z0));
+                            triangle(corner(x0 + t + q, z0), skirt(x0 + t + q, z0), skirt(x0 + t, z0));
+                            break;
+                        case 1:
+                            triangle(corner(x0 + t, z1), skirt(x0 + t, z1), corner(x0 + t + q, z1));
+                            triangle(corner(x0 + t + q, z1), skirt(x0 + t, z1), skirt(x0 + t + q, z1));
+                            break;
+                        case 2:
+                            triangle(corner(x0, z0 + t), skirt(x0, z0 + t), corner(x0, z0 + t + q));
+                            triangle(corner(x0, z0 + t + q), skirt(x0, z0 + t), skirt(x0, z0 + t + q));
+                            break;
+                        default:
+                            triangle(corner(x1, z0 + t), corner(x1, z0 + t + q), skirt(x1, z0 + t));
+                            triangle(corner(x1, z0 + t + q), skirt(x1, z0 + t + q), skirt(x1, z0 + t));
+                            break;
+                    }
+                };
                 for (int t = 0; t < chunkCells; t += s)
                 {
-                    // Along the near edge (z0), facing -z; the far edge (z1), +z;
-                    // the left (x0), -x; the right (x1), +x.
-                    if (skirted(0, x0, z0, t, s))
+                    for (int edge = 0; edge < 4; ++edge)
                     {
-                        triangle(corner(x0 + t, z0), corner(x0 + t + s, z0), skirt(x0 + t, z0));
-                        triangle(corner(x0 + t + s, z0), skirt(x0 + t + s, z0), skirt(x0 + t, z0));
-                    }
-                    if (skirted(1, x0, z0, t, s))
-                    {
-                        triangle(corner(x0 + t, z1), skirt(x0 + t, z1), corner(x0 + t + s, z1));
-                        triangle(corner(x0 + t + s, z1), skirt(x0 + t, z1), skirt(x0 + t + s, z1));
-                    }
-                    if (skirted(2, x0, z0, t, s))
-                    {
-                        triangle(corner(x0, z0 + t), skirt(x0, z0 + t), corner(x0, z0 + t + s));
-                        triangle(corner(x0, z0 + t + s), skirt(x0, z0 + t), skirt(x0, z0 + t + s));
-                    }
-                    if (skirted(3, x0, z0, t, s))
-                    {
-                        triangle(corner(x1, z0 + t), corner(x1, z0 + t + s), skirt(x1, z0 + t));
-                        triangle(corner(x1, z0 + t + s), skirt(x1, z0 + t + s), skirt(x1, z0 + t));
+                        skirtSpans(edge, x0, z0, t, s, [&](int f, int q) { hang(edge, f, q); });
                     }
                 }
                 chunk.indexCount[level] = static_cast<uint32_t>(k) - chunk.firstIndex[level];

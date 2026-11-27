@@ -11,6 +11,10 @@
 //                  faces, and the base layers' shares (TerrainTextures.h)
 //   the grain      the base layers' photos against their averages, when the
 //                  terrain bakes it
+//   past the base  with more than four layers, the grain as an index (each
+//                  texel's two strongest layers) and an array, a layer an
+//                  image (TerrainTextures.h's BuildLayerIndex and
+//                  BuildGrainArray), in place of the grain
 //   the holes      where the ground is open, as coverage (ALPHA8: 0 open),
 //                  when it has any; pieces holding part of a hole say so
 //                  (TerrainChunk::holeEdge), to draw them alpha tested
@@ -34,7 +38,7 @@
 namespace DekiTerrain
 {
 
-constexpr uint32_t kTerrainAssetVersion = 2;  // 2: the hole mask, pieces' holeEdge
+constexpr uint32_t kTerrainAssetVersion = 3;  // 3: past four layers; 2: the hole mask, pieces' holeEdge
 
 /// One image of a baked terrain, as it is stored.
 struct TerrainImageHeader
@@ -68,6 +72,8 @@ struct TerrainAssetHeader
     TerrainImageHeader map;
     TerrainImageHeader grain;  // empty when the terrain bakes none
     TerrainImageHeader holes;  // empty when the ground has none
+    TerrainImageHeader index;  // past four layers: each texel's two strongest
+    TerrainImageHeader grainArray;  // past four layers: a layer's grain an image, layerCount of them
 };
 
 class DEKI_TERRAIN_API TerrainAsset
@@ -90,6 +96,9 @@ public:
     /// Takes the ground's coverage, `side` a side, a byte a texel, 0 where
     /// it is open (ALPHA8).
     void AdoptHoles(Deki::Buffer<uint8_t>&& coverage, int32_t side);
+    /// Takes the grain past four layers: BuildLayerIndex's index, `side` a
+    /// side, and BuildGrainArray's images, one a layer.
+    void AdoptLayers(Deki::Buffer<uint8_t>&& index, int32_t side, Deki::Buffer<uint8_t>&& grainArray);
 
     /// The file LoadFromMemory reads. `encode`, when given, turns an RGBA8888
     /// image into another format for the target (ETC2 with its mipmaps); it
@@ -108,6 +117,9 @@ public:
     const Deki3D::Texture3D& Map() const { return m_MapTexture; }
     const Deki3D::Texture3D& Grain() const { return m_GrainTexture; }
     const Deki3D::Texture3D& Holes() const { return m_HolesTexture; }
+    /// Past four layers; invalid with four or fewer.
+    const Deki3D::Texture3D& LayerIndex() const { return m_IndexTexture; }
+    const Deki3D::Texture3D& GrainArray() const { return m_GrainArrayTexture; }
 
     /// Changes whenever the terrain is loaded or adopted again.
     uint32_t Revision() const { return m_Revision; }
@@ -120,6 +132,7 @@ private:
     };
 
     bool Fail(const char* why);
+    static bool CopyImage(const Image& from, Image& to);
     void Clear();
     void MakeTextures();
 
@@ -130,9 +143,13 @@ private:
     Image m_Map;
     Image m_Grain;
     Image m_Holes;
+    Image m_Index;
+    Image m_GrainArray;
     Deki3D::Texture3D m_MapTexture;
     Deki3D::Texture3D m_GrainTexture;
     Deki3D::Texture3D m_HolesTexture;
+    Deki3D::Texture3D m_IndexTexture;
+    Deki3D::Texture3D m_GrainArrayTexture;
     uint32_t m_Revision = 0;
 };
 

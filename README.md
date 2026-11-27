@@ -50,6 +50,12 @@ from afar each looks right whatever their number. The first four are the
 base: their shares ride in the ground map's spare channels and their grain is
 one image, so four layers cost what one does to draw.
 
+Past four, the grain comes another way, at the same cost whatever the number:
+an index image holds each spot's two strongest layers and how much of each,
+and an array holds every layer's grain, an image a layer. A pixel reads the
+index, then the two layers' grain from the array: one read more than the base
+four take.
+
 ## Drawing it
 
 The terrain bakes data; the Mesh's **Shader** decides the look.
@@ -60,7 +66,8 @@ other shader can draw a terrain from what it is given:
 | Input | What it holds |
 |---|---|
 | `uTexture1` | The ground map (2048 x 1024). Left half: the colour every layer mixes to, times the ground's shade over 1.25 (rgb), and layer 1's share (a). Right half: which way the ground faces, its normal's x and z as 0 to 1 (rg), and layers 2 and 3's shares (b, a). Layer 0 is the rest. Texel i of a half is at i / 1023 of the ground, as a corner's u is. |
-| `uTexture2` | The grain (512 x 512), when the terrain bakes it: each base layer's photo against its own average, a channel each, half way no change. Far off its mipmaps blur it to no change, so the photos' repeats never show as a grid. |
+| `uTexture2` | The grain (512 x 512), when the terrain bakes it: each base layer's photo against its own average, a channel each, half way no change. Far off its mipmaps blur it to no change, so the photos' repeats never show as a grid. Past four layers it is the index instead (the weights' size, read texel by texel at the ground's u and v): red the strongest layer's number / 255, green the next's, blue how much of the two is the next. |
+| `uTextureArray` | Past four layers: every layer's grain, an image a layer (512 x 512), in alpha, read by the layer's number. `uTextures` bit 6 says it is there. |
 | `uTexture3` to `uTexture6` | The Terrain's own Shader textures. |
 | the vertices | The colour every layer mixes to, with its shade: what a build without a shader draws. |
 
@@ -71,7 +78,7 @@ sun, worked out again at each pixel from the map's finer normal.
 `uParams.x` (the Mesh's **Shader Params** X) is how many units one photo
 spans on the ground, 6 when 0; `uParams.y` is the layers laid from the side
 where the ground is steep: 1 the first, 2 the second, 4 the third, 8 the
-fourth, added up.
+fourth, and so on, added up.
 
 Pieces are drawn nearest first, so the GPU skips the hills hidden behind
 nearer ones. On an Anbernic RG40XX H (Mali-G31, one core) the test scene's
@@ -85,7 +92,9 @@ vertices' colours.
 The Holes brush paints a mask the size of the weights. The bake cuts the
 cells a hole covers wholly out of the mesh, at every level of detail: where a
 coarser cell holds part of a hole it is drawn with the finest cells there,
-so the hole keeps its shape from any distance. The cells along a hole's
+so the hole keeps its shape from any distance; a whole cell beside one
+takes its corners too, as a fan from its middle, so no crack opens between
+them. The cells along a hole's
 edge are cut finer, as painted, by an alpha test: the pieces holding part of a
 hole draw with a second material whose texture is the mask (ALPHA8, 0 where
 the ground is open), after every other piece, so the rest of the ground keeps
@@ -144,7 +153,8 @@ another range of it: nothing is made or sent to the GPU as the camera moves.
   distance. Smaller screens and farther ground take coarser levels.
 - **No cracks.** Where a fine piece meets a coarse one, the fine one has
   corners the coarse one does not. Each piece hangs a skirt from its edges,
-  deeper than any level strays, so no gap shows through.
+  as deep as the two pieces beside it can stray between them, so no gap
+  shows through.
 - **Nothing off the screen.** A piece wholly outside the view is not drawn,
   and for a shadow map one outside the light's view; a shadow's detail follows
   the camera's.
@@ -180,10 +190,13 @@ heights span the height asked for, erosion wears it, resolutions round to
 one more than a power of two, the mesh is well formed, its ground faces up
 and its skirts out, each level is coarser and strays further than the one
 before, near pieces are drawn finer than far ones and pieces behind the
-camera not at all, and `Sample` agrees with the corners.
+camera not at all, no crack opens round a hole at any level, and `Sample`
+agrees with the corners.
 `tests/TerrainTexturesTests.cpp`: a photo's grain is its brightness against
 its average and its average colour is kept, from any texel format; each base
-layer's grain lands in its own channel; the ground map is the colour every
+layer's grain lands in its own channel; past four layers the index holds
+each texel's two strongest and the array every layer's grain; the ground map
+is the colour every
 layer mixes to, with the base layers' shares; the rules lay the ground, rock
 and snow, more bare earth lays more earth, and a rule's layer past the count
 falls to the ground layer; the `.terrain` file reads back as it was written;

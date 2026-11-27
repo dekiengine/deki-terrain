@@ -11,6 +11,12 @@
 //              i / 1023 of the ground, as a corner's u is.
 //   uTexture2  the grain, when the terrain bakes it: each base layer's photo
 //              against its average, a channel each, half way no change.
+//              Past four layers, each texel's two strongest layers instead:
+//              red the strongest's number / 255, green the next's, blue how
+//              much of the two is the next; read texel by texel, at the
+//              ground's u and v (texel i is the weights at (i + 0.5) / side).
+//   uTextureArray  past four layers: each layer's grain, an image a layer,
+//              in alpha (uTextures bit 6 says it is there).
 //   uTexture3  to uTexture6: the Terrain's Shader textures.
 //
 // This one reads:
@@ -18,7 +24,7 @@
 //   uParams.x  how many units one photo spans on the ground (0: 6)
 //   uParams.y  the layers laid from the side where the ground is steep, so a
 //              cliff is not stretched: 1 the first, 2 the second, 4 the
-//              third, 8 the fourth, added up (0: none)
+//              third, 8 the fourth, and so on, added up (0: none)
 //
 // Everything the ground map holds was worked out when the terrain was baked,
 // so a pixel is a few reads and a few sums, which the one-core GPU of a
@@ -75,11 +81,33 @@ float4 Shade(Fragment f)
     // Each base layer's grain, by how much of it lies here; half way where
     // the terrain bakes none.
     float grain = 0.5;
-    if ((uTextures & 2) != 0)
+    const float span = uParams.x > 0.0 ? uParams.x : 6.0;
+    const float3 world = f.position;
+    if ((uTextures & 64) != 0 && (uTextures & 2) != 0)
+    {
+        // Past four layers: the two strongest here, each from the array.
+        const float4 pick = uTexture2.Sample(uTexture2Sampler, f.uv);
+        const float first = round(pick.r * 255.0);
+        const float second = round(pick.g * 255.0);
+        float2 p = world.xz / span;
+        const float sideMask = uParams.y;
+        float2 fromSide = p;
+        if (sideMask > 0.5)
+        {
+            const float3 facing = abs(n);
+            const float2 side =
+                facing.y >= max(facing.x, facing.z) ? world.xz : (facing.x > facing.z ? world.zy : world.xy);
+            fromSide = side / (span * 1.6);
+        }
+        const float firstSide = fmod(floor(sideMask / exp2(first)), 2.0);
+        const float secondSide = fmod(floor(sideMask / exp2(second)), 2.0);
+        const float g1 = uTextureArray.Sample(uTextureArraySampler, float3(lerp(p, fromSide, firstSide), first)).a;
+        const float g2 = uTextureArray.Sample(uTextureArraySampler, float3(lerp(p, fromSide, secondSide), second)).a;
+        grain = lerp(g1, g2, pick.b);
+    }
+    else if ((uTextures & 2) != 0)
     {
         const float4 share = saturate(float4(1.0 - colour.a - lies.b - lies.a, colour.a, lies.b, lies.a));
-        const float span = uParams.x > 0.0 ? uParams.x : 6.0;
-        const float3 world = f.position;
         float4 layers = uTexture2.Sample(uTexture2Sampler, world.xz / span);
         const float sideMask = uParams.y;
         if (sideMask > 0.5)

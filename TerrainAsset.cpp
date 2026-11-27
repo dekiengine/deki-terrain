@@ -89,6 +89,21 @@ private:
 
 }  // namespace
 
+bool TerrainAsset::CopyImage(const Image& from, Image& to)
+{
+    to.header = from.header;
+    if (from.pixels.Count() == 0)
+    {
+        return true;
+    }
+    if (!to.pixels.Allocate(from.pixels.Count(), Deki::Memory::External))
+    {
+        return false;
+    }
+    std::memcpy(to.pixels.Data(), from.pixels.Data(), from.pixels.Count());
+    return true;
+}
+
 bool TerrainAsset::Fail(const char* why)
 {
     DEKI_LOG_WARNING("TerrainAsset: %s", why);
@@ -103,6 +118,8 @@ void TerrainAsset::Clear()
     m_Map = Image{};
     m_Grain = Image{};
     m_Holes = Image{};
+    m_Index = Image{};
+    m_GrainArray = Image{};
     MakeTextures();
 }
 
@@ -133,6 +150,20 @@ void TerrainAsset::MakeTextures()
     if (m_HolesTexture.Valid())
     {
         m_HolesTexture.filter = Deki::TextureFilter::Bilinear;
+    }
+    // Numbers, read texel by texel.
+    make(m_Index, m_IndexTexture);
+    if (m_IndexTexture.Valid())
+    {
+        m_IndexTexture.filter = Deki::TextureFilter::Point;
+    }
+    // A layer an image, kGroundPhotoSide a side, as many as the layers.
+    make(m_GrainArray, m_GrainArrayTexture);
+    if (m_GrainArrayTexture.Valid() && m_LayerCount > 0)
+    {
+        m_GrainArrayTexture.height = static_cast<uint16_t>(kGroundPhotoSide);
+        m_GrainArrayTexture.heightShift = ShiftOf(kGroundPhotoSide);
+        m_GrainArrayTexture.layers = static_cast<uint16_t>(m_LayerCount);
     }
     m_Revision = Deki3D::NextRevision();
 }
@@ -178,6 +209,28 @@ void TerrainAsset::AdoptHoles(Deki::Buffer<uint8_t>&& coverage, int32_t side)
     MakeTextures();
 }
 
+void TerrainAsset::AdoptLayers(Deki::Buffer<uint8_t>&& index, int32_t side, Deki::Buffer<uint8_t>&& grainArray)
+{
+    m_Index = Image{};
+    m_GrainArray = Image{};
+    const size_t array = static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide * m_LayerCount;
+    if (side > 0 && index.Count() == static_cast<size_t>(side) * side * 4 && grainArray.Count() == array)
+    {
+        m_Index.header.width = side;
+        m_Index.header.height = side;
+        m_Index.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888);
+        m_Index.header.bytes = static_cast<uint32_t>(index.Count());
+        m_Index.pixels = std::move(index);
+        // Stored as one tall image, its layers one below the other.
+        m_GrainArray.header.width = kGroundPhotoSide;
+        m_GrainArray.header.height = kGroundPhotoSide * m_LayerCount;
+        m_GrainArray.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::ALPHA8);
+        m_GrainArray.header.bytes = static_cast<uint32_t>(grainArray.Count());
+        m_GrainArray.pixels = std::move(grainArray);
+    }
+    MakeTextures();
+}
+
 bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void* user) const
 {
     if (!Valid())
@@ -188,6 +241,8 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     Image map;
     Image grain;
     Image holes;
+    Image index;
+    Image grainArray;
     const auto convert = [&](const Image& from, Image& to)
     {
         to.header = from.header;
@@ -212,7 +267,10 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
         std::memcpy(to.pixels.Data(), from.pixels.Data(), from.pixels.Count());
         return true;
     };
-    if (!convert(m_Map, map) || !convert(m_Grain, grain) || !convert(m_Holes, holes))
+    // The index and the array as they are: numbers, and an array the GPU
+    // reads uncompressed.
+    if (!convert(m_Map, map) || !convert(m_Grain, grain) || !convert(m_Holes, holes) || !CopyImage(m_Index, index) ||
+        !CopyImage(m_GrainArray, grainArray))
     {
         return false;
     }
@@ -237,6 +295,8 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     header.map = map.header;
     header.grain = grain.header;
     header.holes = holes.header;
+    header.index = index.header;
+    header.grainArray = grainArray.header;
 
     // The heights as samples.
     const size_t corners = static_cast<size_t>(m_Heights.resolution) * m_Heights.resolution;
@@ -261,6 +321,8 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     writer.Count(map.pixels.Count());
     writer.Count(grain.pixels.Count());
     writer.Count(holes.pixels.Count());
+    writer.Count(index.pixels.Count());
+    writer.Count(grainArray.pixels.Count());
     if (!writer.Start())
     {
         return false;
@@ -274,6 +336,8 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     writer.Write(map.pixels.Data(), map.pixels.Count());
     writer.Write(grain.pixels.Data(), grain.pixels.Count());
     writer.Write(holes.pixels.Data(), holes.pixels.Count());
+    writer.Write(index.pixels.Data(), index.pixels.Count());
+    writer.Write(grainArray.pixels.Data(), grainArray.pixels.Count());
     return true;
 }
 
@@ -322,7 +386,8 @@ bool TerrainAsset::LoadFromMemory(const uint8_t* data, size_t size)
         }
         return out.pixels.Allocate(h.bytes, memory) && reader.Read(out.pixels.Data(), h.bytes);
     };
-    ok = ok && image(header.map, m_Map) && image(header.grain, m_Grain) && image(header.holes, m_Holes);
+    ok = ok && image(header.map, m_Map) && image(header.grain, m_Grain) && image(header.holes, m_Holes) &&
+         image(header.index, m_Index) && image(header.grainArray, m_GrainArray);
     if (!ok)
     {
         return Fail("the file ends before the terrain does");

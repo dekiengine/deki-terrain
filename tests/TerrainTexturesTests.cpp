@@ -364,8 +364,14 @@ TEST(TerrainFiles, ABakedTerrainLoadsAsItWasBaked)
     ASSERT_TRUE(BakeTerrain(s, photos.data(), baked));
     ASSERT_TRUE(baked.Valid());
     EXPECT_TRUE(baked.Map().Valid());
-    EXPECT_TRUE(baked.Grain().Valid());
     EXPECT_EQ(baked.LayerCount(), 6);
+    // Past four layers the grain is an index and an array, a layer an image.
+    EXPECT_FALSE(baked.Grain().Valid());
+    ASSERT_TRUE(baked.LayerIndex().Valid());
+    ASSERT_TRUE(baked.GrainArray().Valid());
+    EXPECT_EQ(baked.GrainArray().layers, 6);
+    EXPECT_EQ(baked.GrainArray().height, kGroundPhotoSide);
+    EXPECT_EQ(baked.LayerIndex().filter, Deki::TextureFilter::Point);
 
     Deki::Buffer<uint8_t> file;
     ASSERT_TRUE(baked.Encode(file));
@@ -380,9 +386,60 @@ TEST(TerrainFiles, ABakedTerrainLoadsAsItWasBaked)
                           static_cast<size_t>(kGroundMapWidth) * kGroundMapHeight * 4),
               0);
     EXPECT_EQ(loaded.Mesh().vertices[100].color, baked.Mesh().vertices[100].color);
+    ASSERT_TRUE(loaded.GrainArray().Valid());
+    EXPECT_EQ(loaded.GrainArray().layers, 6);
+    EXPECT_EQ(std::memcmp(loaded.LayerIndex().pixels, baked.LayerIndex().pixels, 64 * 64 * 4), 0);
 
     file.Data()[0] = 'X';
     EXPECT_FALSE(loaded.LoadFromMemory(file.Data(), file.Count()));
+}
+
+TEST(TerrainFiles, UpToFourLayersTheGrainIsOneImage)
+{
+    TerrainSource s = Ground(65, 0.2f, true, 4);
+    ASSERT_TRUE(PaintTerrainByRules(s));
+    const std::vector<GroundImage> photos = GreyPhotos(4);
+    TerrainAsset baked;
+    ASSERT_TRUE(BakeTerrain(s, photos.data(), baked));
+    EXPECT_TRUE(baked.Grain().Valid());
+    EXPECT_FALSE(baked.LayerIndex().Valid());
+    EXPECT_FALSE(baked.GrainArray().Valid());
+}
+
+TEST(TerrainTextures, TheIndexHoldsEachTexelsTwoStrongestLayers)
+{
+    constexpr int kLayers = 6;
+    uint8_t weights[2 * 2 * kLayers] = {};
+    weights[0 * kLayers + 4] = 255;  // layer 4 alone
+    weights[1 * kLayers + 1] = 60;   // layer 5 the most, then 1
+    weights[1 * kLayers + 5] = 180;
+    weights[1 * kLayers + 2] = 15;
+    weights[2 * kLayers + 0] = 100;  // 0 and 3 even
+    weights[2 * kLayers + 3] = 100;
+    GroundMapSpec spec;
+    spec.weights = weights;
+    spec.weightSide = 2;
+    spec.layerCount = kLayers;
+    Deki::Buffer<uint8_t> index;
+    ASSERT_TRUE(BuildLayerIndex(spec, index));
+    ASSERT_EQ(index.Count(), 16u);
+    EXPECT_EQ(index[0], 4);
+    EXPECT_EQ(index[1], 4) << "alone: the next is itself";
+    EXPECT_EQ(index[2], 0);
+    EXPECT_EQ(index[4], 5);
+    EXPECT_EQ(index[5], 1);
+    EXPECT_NEAR(index[6], 255 * 60 / 240, 1);
+    EXPECT_EQ(index[10], 128) << "half of each";
+    EXPECT_NE(index[8], index[9]);
+
+    const std::vector<GroundImage> images = GreyPhotos(1);
+    GroundPhoto photos[3];
+    ASSERT_TRUE(BuildGroundPhoto(images[0], photos[1]));
+    Deki::Buffer<uint8_t> array;
+    ASSERT_TRUE(BuildGrainArray(photos, 3, array));
+    EXPECT_EQ(array.Count(), static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide * 3);
+    EXPECT_EQ(array[static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide + 7], 128);
+    EXPECT_EQ(array[5], 128) << "no photo: half way";
 }
 
 TEST(TerrainFiles, WithoutGrainTheTerrainBakesNone)
