@@ -3,151 +3,90 @@
 // Set it as the Shader of the Mesh beside a Terrain with its four Textures.
 //
 //   uParams.x  how many units one photo spans on the ground (0: 6)
-//   uParams.y  more or less bare earth, -1 to 1 (0: a few patches)
+//   uParams.y  more or less bare earth, -1 to 1 (0: a few patches); the
+//              Terrain lays the earth with it when it makes the ground map
 //   uParams.z  unused
 //
-// The Terrain gives one image 2048 x 1024 (TerrainTextures.h). Its left half
-// holds the photos, each in a quarter with a border of itself round it. Its
-// right half is the ground's surface, from its finest heights: the normal's
-// x and z, the shade (0 to 1 for 0 to 1.25), and the snow less the sand (0 to
-// 1 for -1 to 1). A corner's u and v say where on the ground it is, 0 to 1.
-// The ground is lit and laid from the surface, not from the corners, so it
-// looks the same at every level of detail the Terrain draws it at.
+// The Terrain gives it its images (TerrainTextures.h). uTexture1 is the
+// ground map, made once from the ground: on its left the ground's colour
+// times its shade and how much of it is earth, on its right which way it
+// faces and how much of it is rock and snow. uTexture2 is the photos'
+// grain: grass, earth, rock and snow a channel each, each photo's brightness
+// against its average, so half way is no change.
+//
+// The ground map gives the ground its colour, and the grain adds each
+// photo's pattern as far as its mipmaps keep any: far off it is half way,
+// no change. Everything else was worked out when the map was made, so a
+// pixel is four reads and a few sums, which the one-core GPU of a small
+// handheld keeps up with.
 
-static const float kCore = 448.0;    // a photo's side, in texels
-static const float kPad = 32.0;      // the border round it
-static const float kFinest = 32.0;   // a texel of the sixth mipmap, the smallest read, in texels
-static const float2 kTexel = float2(1.0 / 2048.0, 1.0 / 1024.0);
-static const float2 kGrass = float2(0.0, 0.0);
-static const float2 kDirt = float2(0.25, 0.0);
-static const float2 kRock = float2(0.0, 0.5);
-static const float2 kSnow = float2(0.25, 0.5);
+static const float kMapSide = 1024.0;   // TerrainTextures.h's kGroundMapSide
+static const float kShadeRange = 1.25;  // kGroundShadeRange
 
-// One photo at `p`, in photos (it repeats every 1), and how fast p changes
-// across the pixel. Read no smaller than the sixth mipmap, whose texels the
-// border still covers; smaller than that on the screen, it fades to the
-// photo's average colour, as a smaller mipmap would show it, so far ground
-// does not show the photo's repeats.
-float3 Photo(float2 layer, float2 p, float2 dx, float2 dy)
+// The light on ground facing `n`. Vertex lit, the shading model's light from
+// the corners, with the strongest light's share there swapped for its share
+// here from the map's finer normal: the small rises and dips catch the sun
+// as the finest ground would, whatever level of detail draws it, and the
+// GPU works out one light a pixel rather than every one. Lit any other way,
+// the shading model's light as it is.
+float3 GroundLight(Fragment f, float3 n)
 {
-    const float2 at = layer + (kPad + frac(p) * kCore) * kTexel;
-    float2 gx = dx * kCore;
-    float2 gy = dy * kCore;
-    const float most = max(length(gx), length(gy));
-    const float far = saturate(log2(max(most / kFinest, 1.0)) * 0.6);
-    if (most > kFinest)
+    float3 light = f.light;
+    if (uShading != 1 || uHasNormals == 0)
     {
-        gx *= kFinest / most;
-        gy *= kFinest / most;
+        return light;
     }
-    const float3 near = uTexture.SampleGrad(uTextureSampler, at, gx * kTexel, gy * kTexel).rgb;
-    if (far <= 0.0)
+    // The strongest light is the first; a directional one shines the same
+    // way everywhere, so the swap is exact.
+    if (uLightCount > 0 && uLightPosition[0].w < 0.5)
     {
-        return near;
+        const float3 toward = -uLightDirection[0].xyz;
+        const float change = max(dot(n, toward), 0.0) - max(dot(f.normal, toward), 0.0);
+        // In its shadow, if it casts one, as much as reaches here. Read from
+        // the shading model rather than the map again: a second shadow read
+        // here, even one never taken, made the whole shader three times as
+        // slow on a Mali-G31.
+        const float map = uLightCone[0].z;
+        const float reach = map > 1.5 ? f.shadow.y : (map > 0.5 ? f.shadow.x : 1.0);
+        light += uLightColor[0].rgb * (change * reach);
     }
-    // The image's ninth mipmap has two texels a side to each photo; between them, its average.
-    const float3 average = uTexture.SampleLevel(uTextureSampler, layer + float2(0.125, 0.25), 8.0).rgb;
-    return lerp(near, average, far);
-}
-
-// The same photo twice, at two sizes and turned, so its repeats do not line up.
-float3 Untiled(float2 layer, float2 p, float2 dx, float2 dy)
-{
-    const float2x2 turn = float2x2(0.8, -0.6, 0.6, 0.8);
-    const float3 a = Photo(layer, p, dx, dy);
-    const float3 b = Photo(layer, mul(turn, p) * 0.37 + 0.31, mul(turn, dx) * 0.37, mul(turn, dy) * 0.37);
-    return lerp(a, b, 0.4);
-}
-
-float Hash(float2 p)
-{
-    p = frac(p * float2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return frac(p.x * p.y);
-}
-
-// Value noise, 0 to 1.
-float Value(float2 p)
-{
-    const float2 i = floor(p);
-    const float2 f = frac(p);
-    const float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    return lerp(lerp(Hash(i), Hash(i + float2(1.0, 0.0)), u.x),
-                lerp(Hash(i + float2(0.0, 1.0)), Hash(i + float2(1.0, 1.0)), u.x), u.y);
-}
-
-// Two octaves of it, the second turned, so no square of its grid shows.
-float Noise(float2 p)
-{
-    const float2x2 turn = float2x2(0.8, -0.6, 0.6, 0.8);
-    return Value(p) * 0.65 + Value(mul(turn, p) * 2.03 + 17.1) * 0.35;
+    return clamp(light, 0.0, 2.0);
 }
 
 float4 Shade(Fragment f)
 {
-    // Without the Terrain's image, its colours as the shading model draws them.
-    if (uTexMode == 0)
+    // Without the Terrain's images, its colours as the shading model draws them.
+    if ((uTextures & 3) != 3)
     {
         return f.base;
     }
 
-    // The surface where this pixel is, between its texels; smaller mipmaps far off.
-    const float2 cell = f.uv * 1023.0;
-    const float2 surfaceAt = (float2(1024.0, 0.0) + cell + 0.5) * kTexel;
-    const float4 surface = uTexture.SampleGrad(uTextureSampler, surfaceAt, ddx(cell) * kTexel, ddy(cell) * kTexel);
-    const float2 nxz = surface.rg * 2.0 - 1.0;
+    // The ground map where this pixel is, between its texels: texel i of a
+    // side is at i / (kMapSide - 1) of the ground, as a corner's u is.
+    const float2 at = (f.uv * (kMapSide - 1.0) + 0.5) / kMapSide;
+    const float4 colour = uTexture1.Sample(uTexture1Sampler, float2(at.x * 0.5, at.y));
+    const float4 lies = uTexture1.Sample(uTexture1Sampler, float2(at.x * 0.5 + 0.5, at.y));
+    const float2 nxz = lies.rg * 2.0 - 1.0;
     const float3 own = float3(nxz.x, sqrt(saturate(1.0 - dot(nxz, nxz))), nxz.y);
     const float3 n = normalize(mul(uNormalMatrix, float4(own, 0.0)).xyz);
-    const float shade = surface.b * 1.25;
-    const float snowLessSand = surface.a * 2.0 - 1.0;
 
-    const float span = uParams.x > 0.0 ? uParams.x : 6.0;
+    // Each photo's grain, by how much of the ground here is its layer. Rock
+    // from the side the ground faces most, so a cliff is not stretched: a
+    // second read, for its channel alone.
     const float3 world = f.position;
+    const float span = uParams.x > 0.0 ? uParams.x : 6.0;
     const float2 p = world.xz / span;
-    const float2 dx = ddx(p);
-    const float2 dy = ddy(p);
+    const float3 facing = abs(n);
+    const float2 side =
+        facing.y >= max(facing.x, facing.z) ? world.xz : (facing.x > facing.z ? world.zy : world.xy);
+    const float dirt = colour.a;
+    const float rock = lies.b;
+    const float snow = lies.a;
+    const float grass = saturate(1.0 - dirt - rock - snow);
+    const float4 above = uTexture2.Sample(uTexture2Sampler, p);
+    const float steep = uTexture2.Sample(uTexture2Sampler, side / (span * 1.6)).b;
+    const float grain = above.r * grass + above.g * dirt + steep * rock + above.a * snow;
 
-    // What the ground is here.
-    const float slope = 1.0 - n.y;
-    const float broad = Noise(world.xz / 31.0);
-    const float fine = Noise(world.xz / 7.0);
-    const float rock = smoothstep(0.22, 0.38, slope + (fine - 0.5) * 0.12);
-    const float snow = saturate(snowLessSand);
-    const float sand = saturate(-snowLessSand);
-    const float earth = smoothstep(0.62, 0.8, broad * 0.65 + fine * 0.35 + uParams.y * 0.3) * (1.0 - rock);
-
-    // Grass, lighter and yellower in patches.
-    float3 albedo = Untiled(kGrass, p, dx, dy) * lerp(float3(0.9, 0.95, 1.0), float3(1.12, 1.08, 0.86), broad);
-    if (earth + sand > 0.001)
-    {
-        float3 dirt = Photo(kDirt, p * 0.8, dx * 0.8, dy * 0.8);
-        dirt = lerp(dirt, dirt * float3(1.35, 1.22, 0.95), sand);
-        albedo = lerp(albedo, dirt, saturate(earth + sand));
-    }
-    if (rock > 0.001)
-    {
-        // From the sides and from above, each by how much the slope faces it,
-        // so neither a cliff nor a gentler slope is stretched.
-        float3 facing = abs(n);
-        facing = facing * facing * facing * facing + 0.001;
-        facing /= facing.x + facing.y + facing.z;
-        const float rockSpan = span * 1.6;
-        const float2 zy = world.zy / rockSpan;
-        const float2 xy = world.xy / rockSpan;
-        const float2 xz = world.xz / rockSpan;
-        float3 stone = Photo(kRock, zy, ddx(zy), ddy(zy)) * facing.x + Photo(kRock, xy, ddx(xy), ddy(xy)) * facing.z;
-        if (facing.y > 0.01)
-        {
-            stone += Photo(kRock, xz, ddx(xz), ddy(xz)) * facing.y;
-        }
-        albedo = lerp(albedo, stone, rock);
-    }
-    if (snow > 0.001)
-    {
-        // A little grey, so lit snow is not white paper.
-        albedo = lerp(albedo, Photo(kSnow, p * 0.5, dx * 0.5, dy * 0.5) * 0.82, snow);
-    }
-
-    const float3 light = LightAt(world, n);
-    return float4(albedo * light * shade, 1.0);
+    const float3 albedo = colour.rgb * (kShadeRange * 2.0 * grain);
+    return float4(albedo * GroundLight(f, n), 1.0);
 }

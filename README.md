@@ -51,21 +51,33 @@ warmed to sand at the shore.
 2. Set the Terrain's four **Textures** to images in your project. Tileable
    photos work best; any size and format, 512 a side is plenty.
 
-The Terrain puts the four in one 1024 x 1024 image (4 MB), each with a border
-of itself, so the image's mipmaps do not bleed one photo into the next. The
-shader lays them by where each pixel is in the world, so the ground has no
-seams and the mesh needs no texture coordinates. It:
+When the ground is made, the Terrain works out once what the shader would
+otherwise work out for every pixel, and gives the shader two images:
 
-- reads each photo twice, at two sizes and turned, so its repeats do not line
-  up, and fades far ground to the photo's average colour, where the repeats
-  would show as a grid;
-- lays rock on from the sides and from above, each by how much the slope
-  faces it, so cliffs are not stretched;
-- lights every pixel by the scene's lights and shadows, darkened in hollows
-  and lightened on ridges as the colours are.
+- **The ground map** (2048 x 1024, 8 MB): the ground's colour, from the
+  photos' average colours, with lighter and yellower patches of grass, earth,
+  sand, rock with a ragged edge where it is steep and snow up high, darkened
+  in hollows and lightened on ridges; and which way the ground faces, from
+  the finest heights. Far off, it is the whole of the ground.
+- **The grain** (512 x 512, 1 MB): each photo's light and dark against its
+  own average, a channel each. Close by it gives the ground each photo's
+  pattern; far off its mipmaps blur it to no change, so the photos' repeats
+  never show as a grid.
+
+So a pixel is four reads and a few sums: the ground map twice, the grain
+from above, and the grain for rock from the side the slope faces most, so a
+cliff is not stretched. The ground is lit by the scene's lights at its
+corners, with the strongest light, the sun, worked out again at each pixel
+from the map's finer normal. Pieces are drawn nearest first, so the GPU skips
+the hills hidden behind nearer ones.
+
+On an Anbernic RG40XX H (Mali-G31, one core) the test scene's ground went
+from 169 ms a frame with a shader that worked everything out per pixel to
+about 26 ms: 38 frames a second, with room under 30.
 
 `uParams.x` (the Mesh's **Shader Params** X) is how many units one photo spans
-on the ground, 6 when 0; `uParams.y` gives more or less bare earth, -1 to 1.
+on the ground, 6 when 0; `uParams.y` gives more or less bare earth, -1 to 1,
+and makes the ground map again when it changes.
 
 Shaders draw on a GPU only; a build for a board without one draws the
 ground's colours. Until a Shader and all four Textures are set, the ground
@@ -119,9 +131,9 @@ another range of it: nothing is made or sent to the GPU as the camera moves.
   and for a shadow map one outside the light's view; a shadow's detail follows
   the camera's.
 - **Light that does not change with the level.** With the terrain shader, the
-  ground is lit and laid from its surface image, made from the finest
-  heights, not from the corners drawn. A coarse piece is shaded as the finest
-  is; only its outline differs.
+  ground is laid from its ground map and the sun lights it from the map's
+  normal, made from the finest heights, not from the corners drawn. A coarse
+  piece is shaded as the finest is; only its outline differs.
 
 In the editor's 1695 x 830 Play view of the test scene (257 corners to a
 side, 147,456 triangles at the finest), 27 of 64 pieces were off the screen,
@@ -150,6 +162,8 @@ one more than a power of two, the mesh is well formed, its ground faces up
 and its skirts out, each level is coarser and strays further than the one
 before, near pieces are drawn finer than far ones and pieces behind the
 camera not at all, and `Sample` agrees with the corners.
-`tests/TerrainTexturesTests.cpp`: each photo lands in its own quarter of the
-image, in any texel format, with a border that wraps the photo, and the
-surface is stretched over the image's right half.
+`tests/TerrainTexturesTests.cpp`: a photo's grain is its brightness against
+its average and its average colour is kept, from any texel format; each
+photo's grain lands in its own channel; flat ground is grass, steep ground
+rock and high ground snow, coloured by the photos' averages; more bare earth
+lays more earth; and the surface is stretched over the map.

@@ -17,10 +17,16 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   **Pixel Error** allows at its distance, none off the screen, with skirts so
   pieces at different levels leave no cracks. All levels are made once, in
   one index buffer.
-- **The surface in an image.** With the terrain shader, the ground's normals,
-  shade and snow come from an image of its finest heights, so it is lit the
-  same at every level of detail.
+- **The ground in a map.** With the terrain shader, the ground's colour,
+  where the grass, earth, rock and snow lie, its shade and which way it
+  faces are worked out once into a map of its finest heights, so it looks
+  the same at every level of detail and a pixel costs a few reads.
 - **Resolution up to 513**, made one more than a power of two; 257 by default.
 - **Textures.** Four photos (grass, earth, rock, snow) on the Terrain and
   `assets/shaders/terrain.shader` on its Mesh draw the ground from photos, blended by
-  slope, height and patches, lit per pixel, with no visible tiling near or far.
+  slope, height and patches, with no visible tiling near or far: the
+  photos' average colours in the ground map, their grain close by. The sun
+  lights each pixel from the map's normal. About 26 ms a frame on a
+  one-core Mali-G31 (Anbernic RG40XX H).
+- **Nearest pieces first.** Pieces are drawn in order of distance, so a GPU
+  skips the ground hidden behind nearer hills.

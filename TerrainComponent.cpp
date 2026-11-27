@@ -5,6 +5,8 @@
 
 #include <deki/Object.h>
 
+#include <algorithm>
+
 namespace DekiTerrain
 {
 
@@ -30,6 +32,30 @@ GroundImage ImageOf(const Deki::AssetRef<Deki2D::Sprite>& ref)
         image.format = static_cast<Deki3D::TexelFormat>(sprite->format);
     }
     return image;
+}
+
+/// An RGBA8888 image for the GPU, with mipmaps, so it does not shimmer far off.
+Deki3D::Texture3D ImageTexture(const uint8_t* pixels, int width, int height)
+{
+    const auto shiftOf = [](int side)
+    {
+        uint8_t shift = 0;
+        while ((1 << shift) < side)
+        {
+            ++shift;
+        }
+        return shift;
+    };
+    Deki3D::Texture3D texture;
+    texture.pixels = pixels;
+    texture.format = Deki3D::TexelFormat::RGBA8888;
+    texture.width = static_cast<uint16_t>(width);
+    texture.height = static_cast<uint16_t>(height);
+    texture.widthShift = shiftOf(width);
+    texture.heightShift = shiftOf(height);
+    texture.filter = Deki::TextureFilter::Trilinear;
+    texture.revision = Deki3D::NextRevision();
+    return texture;
 }
 
 }  // namespace
@@ -71,7 +97,8 @@ void TerrainComponent::Refresh()
     }
 
     if (!m_Pieces.Allocate(m_Ground.ChunkCount(), Deki::Memory::External) ||
-        !m_Levels.Allocate(m_Ground.ChunkCount(), Deki::Memory::External))
+        !m_Levels.Allocate(m_Ground.ChunkCount(), Deki::Memory::External) ||
+        !m_Order.Allocate(m_Ground.ChunkCount(), Deki::Memory::External))
     {
         m_Ground = TerrainMesh{};
         return;
@@ -80,6 +107,7 @@ void TerrainComponent::Refresh()
     {
         m_Pieces[c] = Deki3D::Submesh3D{};
         m_Levels[c] = 0;
+        m_Order[c] = static_cast<uint16_t>(c);
     }
     m_Material = Deki3D::Material3D{};
 
@@ -104,13 +132,29 @@ float TerrainComponent::HeightAt(float x, float z)
 
 void TerrainComponent::PointPieces()
 {
-    for (uint32_t c = 0; c < m_Ground.ChunkCount(); ++c)
+    for (uint32_t s = 0; s < m_Ground.ChunkCount(); ++s)
     {
+        const uint16_t c = m_Order[s];
         const TerrainChunk& chunk = m_Ground.chunks[c];
         const int8_t level = m_Levels[c];
-        m_Pieces[c].firstIndex = level >= 0 ? chunk.firstIndex[level] : 0;
-        m_Pieces[c].indexCount = level >= 0 ? chunk.indexCount[level] : 0;
+        m_Pieces[s].firstIndex = level >= 0 ? chunk.firstIndex[level] : 0;
+        m_Pieces[s].indexCount = level >= 0 ? chunk.indexCount[level] : 0;
     }
+}
+
+void TerrainComponent::OrderNearestFirst(const Deki::Vector3& eye)
+{
+    // How far the eye is from each piece's box, squared: 0 inside it.
+    const auto distance = [&](uint16_t c)
+    {
+        const TerrainChunk& chunk = m_Ground.chunks[c];
+        const float dx = std::max({ chunk.boundsMin.x - eye.x, 0.0f, eye.x - chunk.boundsMax.x });
+        const float dy = std::max({ chunk.boundsMin.y - eye.y, 0.0f, eye.y - chunk.boundsMax.y });
+        const float dz = std::max({ chunk.boundsMin.z - eye.z, 0.0f, eye.z - chunk.boundsMax.z });
+        return dx * dx + dy * dy + dz * dz;
+    };
+    std::sort(m_Order.Data(), m_Order.Data() + m_Order.Count(),
+              [&](uint16_t a, uint16_t b) { return distance(a) < distance(b); });
 }
 
 const Deki3D::Mesh3D* TerrainComponent::ProvideMesh()
@@ -137,6 +181,7 @@ const Deki3D::Mesh3D* TerrainComponent::ProvideMeshSeen(const Deki3D::MeshView& 
         return nullptr;
     }
     ChooseLevels(m_Ground, view.toClip, view.eye, view.pixelsAtOne, pixelError, m_Levels.Data());
+    OrderNearestFirst(view.eye);
     PointPieces();
     return &m_Mesh;
 }
@@ -168,49 +213,73 @@ void TerrainComponent::RefreshTextures()
     const GroundImage photos[kGroundLayers] = { ImageOf(grassTexture), ImageOf(dirtTexture), ImageOf(rockTexture),
                                                 ImageOf(snowTexture) };
     bool ready = mesh && mesh->shader.HasGuid() && m_Mesh.vertexCount > 0;
-    bool changed = m_AtlasGround != m_Mesh.revision;
-    for (int i = 0; i < kGroundLayers; ++i)
+    for (const GroundImage& photo : photos)
     {
-        ready = ready && photos[i].Valid();
-        changed = changed || photos[i].pixels != m_PhotoPixels[i];
+        ready = ready && photo.Valid();
+    }
+    // The software rasteriser, and the shader without its images, draw the
+    // vertex colours.
+    m_Material.texture = nullptr;
+    for (const Deki3D::Texture3D*& texture : m_Material.shaderTextures)
+    {
+        texture = nullptr;
     }
     if (!ready)
     {
-        // Untextured, the vertex colours show.
-        m_Material.texture = nullptr;
         return;
     }
-    if (changed || !m_Atlas.Valid())
+
+    bool photoChanged = false;
+    for (int i = 0; i < kGroundLayers; ++i)
     {
-        for (int i = 0; i < kGroundLayers; ++i)
+        if (photos[i].pixels == m_PhotoPixels[i])
         {
-            m_PhotoPixels[i] = photos[i].pixels;
+            continue;
         }
-        m_AtlasGround = m_Mesh.revision;
-        m_Atlas = Deki3D::Texture3D{};
-        if (BuildGroundAtlas(photos, m_Ground.surface.Data(), m_Ground.resolution, m_AtlasPixels))
+        m_PhotoPixels[i] = photos[i].pixels;
+        photoChanged = true;
+        BuildGroundPhoto(photos[i], m_Photos[i]);
+    }
+    if (photoChanged)
+    {
+        m_Grain = Deki3D::Texture3D{};
+        if (BuildGroundGrain(m_Photos, m_GrainPixels))
         {
-            const auto shiftOf = [](int size)
-            {
-                uint8_t shift = 0;
-                while ((1 << shift) < size)
-                {
-                    ++shift;
-                }
-                return shift;
-            };
-            m_Atlas.pixels = m_AtlasPixels.Data();
-            m_Atlas.format = Deki3D::TexelFormat::RGBA8888;
-            m_Atlas.width = static_cast<uint16_t>(kGroundAtlasWidth);
-            m_Atlas.height = static_cast<uint16_t>(kGroundAtlasHeight);
-            m_Atlas.widthShift = shiftOf(kGroundAtlasWidth);
-            m_Atlas.heightShift = shiftOf(kGroundAtlasHeight);
-            // Its mipmaps keep the far ground from shimmering.
-            m_Atlas.filter = Deki::TextureFilter::Trilinear;
-            m_Atlas.revision = Deki3D::NextRevision();
+            m_Grain = ImageTexture(m_GrainPixels.Data(), kGroundPhotoSide, kGroundPhotoSide);
         }
     }
-    m_Material.texture = m_Atlas.Valid() ? &m_Atlas : nullptr;
+
+    // The bare earth is the shader's second parameter, as it was when the
+    // shader worked it out itself.
+    const float bareEarth = mesh->shaderParams.y;
+    if (photoChanged || m_MapGround != m_Mesh.revision || bareEarth != m_MapBareEarth)
+    {
+        m_MapGround = m_Mesh.revision;
+        m_MapBareEarth = bareEarth;
+        GroundMapSpec spec;
+        spec.surface = m_Ground.surface.Data();
+        spec.surfaceResolution = m_Ground.resolution;
+        spec.size = size;
+        spec.bareEarth = bareEarth;
+        for (int i = 0; i < kGroundLayers; ++i)
+        {
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                spec.average[i][ch] = m_Photos[i].average[ch];
+            }
+        }
+        m_Map = Deki3D::Texture3D{};
+        if (BuildGroundMap(spec, m_MapPixels))
+        {
+            m_Map = ImageTexture(m_MapPixels.Data(), kGroundMapWidth, kGroundMapHeight);
+        }
+    }
+
+    if (m_Map.Valid() && m_Grain.Valid())
+    {
+        m_Material.shaderTextures[0] = &m_Map;
+        m_Material.shaderTextures[1] = &m_Grain;
+    }
 }
 
 const Deki3D::Material3D* TerrainComponent::ProvideMaterials(uint16_t& outCount)

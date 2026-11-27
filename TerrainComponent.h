@@ -152,12 +152,18 @@ public:
 private:
     /// Makes the ground again when a number changed since it was last made.
     void Refresh();
-    /// Puts the four photos in one image for the terrain shader, once they
-    /// have loaded, and again when one changes. The ground goes untextured
-    /// while one is missing or the Mesh has no shader to draw them.
+    /// Makes the terrain shader's images (TerrainTextures.h): each photo once
+    /// it has loaded, and again when it changes; the ground map once they
+    /// all have, and again when the ground or a photo changes. The ground
+    /// keeps its vertex colours while one is missing or the Mesh has no
+    /// shader to draw them.
     void RefreshTextures();
-    /// Points each piece's submesh at its level in m_Levels.
+    /// Points each submesh at a piece, in m_Order, at its level in m_Levels.
     void PointPieces();
+    /// Puts the pieces nearest `eye` first in m_Order. A GPU skips the
+    /// pixels of ground already hidden by nearer ground drawn before it, so
+    /// the hills behind cost far less than when drawn first.
+    void OrderNearestFirst(const Deki::Vector3& eye);
 
     TerrainSpec m_MadeSpec;
     bool m_Made = false;
@@ -167,13 +173,19 @@ private:
     // One a piece, each pointed at the level it is drawn at.
     Deki::Buffer<Deki3D::Submesh3D> m_Pieces;
     Deki::Buffer<int8_t> m_Levels;
+    // The order the pieces are drawn in: which piece each submesh is.
+    Deki::Buffer<uint16_t> m_Order;
     Deki3D::Material3D m_Material;
-    // The photos the image was made from, and the ground's revision, to see
-    // when one changes.
+    // The photos the images were made from, and the ground's revision and
+    // bare earth the map was, to see when one changes.
     const uint8_t* m_PhotoPixels[kGroundLayers] = {};
-    uint32_t m_AtlasGround = 0;
-    Deki::Buffer<uint8_t> m_AtlasPixels;
-    Deki3D::Texture3D m_Atlas;
+    uint32_t m_MapGround = 0;
+    float m_MapBareEarth = 0.0f;
+    GroundPhoto m_Photos[kGroundLayers];
+    Deki::Buffer<uint8_t> m_GrainPixels;
+    Deki3D::Texture3D m_Grain;
+    Deki::Buffer<uint8_t> m_MapPixels;
+    Deki3D::Texture3D m_Map;
 };
 
 }  // namespace DekiTerrain
