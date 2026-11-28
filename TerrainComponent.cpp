@@ -153,8 +153,16 @@ void TerrainComponent::OrderNearestFirst(const Deki::Vector3& eye)
         const float dz = std::max({ chunk.boundsMin.z - eye.z, 0.0f, eye.z - chunk.boundsMax.z });
         return dx * dx + dy * dy + dz * dz;
     };
+    // Pieces as far as each other in their number's order: the same order
+    // whatever order they had, so the same view gives the same pieces (a
+    // shadow map kept from a frame before depends on it).
     std::sort(m_Order.Data(), m_Order.Data() + m_Order.Count(),
-              [&](uint16_t a, uint16_t b) { return distance(a) < distance(b); });
+              [&](uint16_t a, uint16_t b)
+              {
+                  const float da = distance(a);
+                  const float db = distance(b);
+                  return da < db || (da == db && a < b);
+              });
 }
 
 const Deki3D::Mesh3D* TerrainComponent::ProvideMesh()

@@ -6,6 +6,8 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- Pieces at the same distance are drawn in the same order every frame, so
+  the sun's shadow map can be kept from one frame to the next.
 - **`terrain.shader` is lighter on a small GPU.** A steep layer is laid from
   the side chosen by the mesh's normal, and past four layers one grain is
   read, the one the bake picks for each texel (the strongest or the next,
