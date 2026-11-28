@@ -6,6 +6,12 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- **Snow on the ground**: where the scene's weather has snow lying
+  (deki-3d's `SnowOn`), `terrain.shader` settles it by the ground map's
+  finer normal and each layer's grain, so its edge follows the ground and
+  not the mesh.
+- `terrain.shader` no longer makes the map's normal unit again (it is
+  already): about a tenth less GPU time for the ground on the RG40XX H.
 - The finer ground's light from the sun is held back under cloud shade too
   (`f.clouds`, or `f.shadow` when the sun casts shadows).
 - Pieces at the same distance are drawn in the same order every frame, so

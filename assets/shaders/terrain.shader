@@ -83,7 +83,8 @@ float4 Shade(Fragment f)
     const float4 lies = uTexture1.Sample(uTexture1Sampler, float2(at.x * 0.5 + 0.5, at.y));
     const float2 nxz = lies.rg * 2.0 - 1.0;
     const float3 own = float3(nxz.x, sqrt(saturate(1.0 - dot(nxz, nxz))), nxz.y);
-    const float3 n = normalize(mul(uNormalMatrix, float4(own, 0.0)).xyz);
+    // Unit already, and the normal matrix only turns it.
+    const float3 n = mul((float3x3)uNormalMatrix, own);
 
     // Each base layer's grain, by how much of it lies here; half way where
     // the terrain bakes none.
@@ -129,6 +130,10 @@ float4 Shade(Fragment f)
         grain = dot(share, layers);
     }
 
-    const float3 albedo = colour.rgb * (kShadeRange * 2.0 * grain);
+    // Snowy as the scene's weather says (deki-3d's SnowOn), settled
+    // by the map's finer normal, so its edge follows the ground and not the
+    // mesh's corners; wet, the light is already darker and the sheen comes
+    // with the haze.
+    const float3 albedo = SnowOn(colour.rgb * (kShadeRange * 2.0 * grain), SnowLevel(n), grain);
     return float4(albedo * GroundLight(f, n), 1.0);
 }
