@@ -497,7 +497,13 @@ bool BuildLayerIndex(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
         texel[0] = static_cast<uint8_t>(first);
         texel[1] = static_cast<uint8_t>(b > 0.0f ? second : first);
         texel[2] = a + b > 0.0f ? Byte(b / (a + b)) : 0;
-        texel[3] = 255;
+        // The one layer a shader that reads a single grain takes here: the
+        // strongest or the next, each as often as its share, by an ordered
+        // dither across the texels (a 4 x 4 Bayer pattern).
+        static constexpr uint8_t kBayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+        const float share = a + b > 0.0f ? b / (a + b) : 0.0f;
+        const float threshold = (static_cast<float>(kBayer[(t / side % 4) * 4 + t % side % 4]) + 0.5f) / 16.0f;
+        texel[3] = static_cast<uint8_t>(share > threshold && b > 0.0f ? second : first);
     }
     return true;
 }

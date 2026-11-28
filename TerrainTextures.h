@@ -100,8 +100,10 @@ struct GroundMapSpec
 /// Past the base, each texel's two strongest layers, for the grain: RGBA8888,
 /// `spec.weightSide` a side, red the strongest's number, green the next's
 /// (the strongest again where it is alone), blue how much of the two is the
-/// next (0 to 255), alpha 255. Read texel by texel, not between: numbers do
-/// not blend. Texel i holds the weights nearest (i + 0.5) / side of the
+/// next (0 to 255), alpha the one of the two a shader reading a single grain
+/// takes, each as often as its share (an ordered dither across the texels;
+/// a terrain baked before this has 255 there).
+/// Read texel by texel, not between: numbers do not blend. Texel i holds the weights nearest (i + 0.5) / side of the
 /// ground, so a shader reads it at the ground's u and v as they are. False
 /// when there are no weights or no memory for it.
 DEKI_TERRAIN_API bool BuildLayerIndex(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out);

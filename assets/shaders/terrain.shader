@@ -13,8 +13,11 @@
 //              against its average, a channel each, half way no change.
 //              Past four layers, each texel's two strongest layers instead:
 //              red the strongest's number / 255, green the next's, blue how
-//              much of the two is the next; read texel by texel, at the
-//              ground's u and v (texel i is the weights at (i + 0.5) / side).
+//              much of the two is the next, alpha the one of them a shader
+//              reading one grain takes (dithered where they blend; 255 in a
+//              terrain baked before it was there); read
+//              texel by texel, at the ground's u and v (texel i is the
+//              weights at (i + 0.5) / side).
 //   uTextureArray  past four layers: each layer's grain, an image a layer,
 //              in alpha (uTextures bit 6 says it is there).
 //   uTexture3  to uTexture6: the Terrain's Shader textures.
@@ -28,7 +31,10 @@
 //
 // Everything the ground map holds was worked out when the terrain was baked,
 // so a pixel is a few reads and a few sums, which the one-core GPU of a
-// small handheld keeps up with.
+// small handheld keeps up with. Which way a steep layer is laid from the side
+// is chosen by the mesh's own normal, not the map's: with the map's, the
+// Mali-G31's compiler needs more than 32 registers and runs the ground at
+// half speed.
 
 static const float kMapSide = 1024.0;   // TerrainTextures.h's kGroundMapSide
 static const float kShadeRange = 1.25;  // kGroundShadeRange
@@ -85,25 +91,23 @@ float4 Shade(Fragment f)
     const float3 world = f.position;
     if ((uTextures & 64) != 0 && (uTextures & 2) != 0)
     {
-        // Past four layers: the two strongest here, each from the array.
+        // Past four layers: the one the bake picked here, from the array.
+        // One read, not the two strongest blended: two keep the Mali-G31
+        // over 32 registers, which halves the ground's speed; where two
+        // layers blend, the bake dithers between them.
+        // A terrain baked before the bake picked one has 255 there: the
+        // strongest, then.
         const float4 pick = uTexture2.Sample(uTexture2Sampler, f.uv);
-        const float first = round(pick.r * 255.0);
-        const float second = round(pick.g * 255.0);
+        const float layer = round((pick.a > 0.998 ? pick.r : pick.a) * 255.0);
         float2 p = world.xz / span;
         const float sideMask = uParams.y;
-        float2 fromSide = p;
-        if (sideMask > 0.5)
+        if (sideMask > 0.5 && fmod(floor(sideMask / exp2(layer)), 2.0) > 0.5)
         {
-            const float3 facing = abs(n);
-            const float2 side =
-                facing.y >= max(facing.x, facing.z) ? world.xz : (facing.x > facing.z ? world.zy : world.xy);
-            fromSide = side / (span * 1.6);
+            const float3 facing = abs(f.normal);
+            const float2 side = (facing.x > facing.z ? world.zy : world.xy) / (span * 1.6);
+            p = lerp(p, side, step(facing.y, max(facing.x, facing.z)));
         }
-        const float firstSide = fmod(floor(sideMask / exp2(first)), 2.0);
-        const float secondSide = fmod(floor(sideMask / exp2(second)), 2.0);
-        const float g1 = uTextureArray.Sample(uTextureArraySampler, float3(lerp(p, fromSide, firstSide), first)).a;
-        const float g2 = uTextureArray.Sample(uTextureArraySampler, float3(lerp(p, fromSide, secondSide), second)).a;
-        grain = lerp(g1, g2, pick.b);
+        grain = uTextureArray.Sample(uTextureArraySampler, float3(p, layer)).a;
     }
     else if ((uTextures & 2) != 0)
     {
@@ -112,13 +116,14 @@ float4 Shade(Fragment f)
         const float sideMask = uParams.y;
         if (sideMask > 0.5)
         {
-            // From the side the ground faces most, for the layers that ask.
-            const float3 facing = abs(n);
-            const float2 side =
-                facing.y >= max(facing.x, facing.z) ? world.xz : (facing.x > facing.z ? world.zy : world.xy);
+            // From the side, for the layers that ask, where the ground is
+            // steeper than it is flat: across x or z, whichever it faces
+            // more.
+            const float3 facing = abs(f.normal);
+            const float2 side = facing.x > facing.z ? world.zy : world.xy;
             const float4 fromSide = uTexture2.Sample(uTexture2Sampler, side / (span * 1.6));
             const float4 asks = fmod(floor(sideMask / float4(1.0, 2.0, 4.0, 8.0)), 2.0);
-            layers = lerp(layers, fromSide, asks);
+            layers = lerp(layers, fromSide, asks * step(facing.y, max(facing.x, facing.z)));
         }
         grain = dot(share, layers);
     }

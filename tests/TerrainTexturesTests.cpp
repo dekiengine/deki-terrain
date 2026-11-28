@@ -431,6 +431,7 @@ TEST(TerrainTextures, TheIndexHoldsEachTexelsTwoStrongestLayers)
     EXPECT_NEAR(index[6], 255 * 60 / 240, 1);
     EXPECT_EQ(index[10], 128) << "half of each";
     EXPECT_NE(index[8], index[9]);
+    EXPECT_EQ(index[3], 4) << "alone: the one a single read takes";
 
     const std::vector<GroundImage> images = GreyPhotos(1);
     GroundPhoto photos[3];
@@ -440,6 +441,37 @@ TEST(TerrainTextures, TheIndexHoldsEachTexelsTwoStrongestLayers)
     EXPECT_EQ(array.Count(), static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide * 3);
     EXPECT_EQ(array[static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide + 7], 128);
     EXPECT_EQ(array[5], 128) << "no photo: half way";
+}
+
+TEST(TerrainTextures, OneReadTakesEachLayerAsOftenAsItsShare)
+{
+    // Layer 1 three parts, layer 3 one: a shader reading one grain takes
+    // layer 3 in a quarter of the texels, spread evenly.
+    constexpr int kLayers = 5;
+    constexpr int kSide = 16;
+    uint8_t weights[kSide * kSide * kLayers] = {};
+    for (int t = 0; t < kSide * kSide; ++t)
+    {
+        weights[t * kLayers + 1] = 192;
+        weights[t * kLayers + 3] = 64;
+    }
+    GroundMapSpec spec;
+    spec.weights = weights;
+    spec.weightSide = kSide;
+    spec.layerCount = kLayers;
+    Deki::Buffer<uint8_t> index;
+    ASSERT_TRUE(BuildLayerIndex(spec, index));
+    int third = 0;
+    int firstQuarter = 0;
+    for (int t = 0; t < kSide * kSide; ++t)
+    {
+        const uint8_t picked = index[static_cast<size_t>(t) * 4 + 3];
+        EXPECT_TRUE(picked == 1 || picked == 3);
+        third += picked == 3 ? 1 : 0;
+        firstQuarter += picked == 3 && t / kSide < 4 && t % kSide < 4 ? 1 : 0;
+    }
+    EXPECT_EQ(third, kSide * kSide / 4);
+    EXPECT_EQ(firstQuarter, 4) << "each 4 x 4 block alike";
 }
 
 TEST(TerrainFiles, WithoutGrainTheTerrainBakesNone)

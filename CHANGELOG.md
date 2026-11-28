@@ -5,6 +5,13 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 
 ## Unreleased
 
+### Changed
+- **`terrain.shader` is lighter on a small GPU.** A steep layer is laid from
+  the side chosen by the mesh's normal, and past four layers one grain is
+  read, the one the bake picks for each texel (the strongest or the next,
+  dithered where they blend, in the layer index's alpha). Fewer registers:
+  with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
+
 ### Added
 - **Profiling scopes** for picking the pieces' levels of detail and the
   textures, shown in the editor Profiler's Timeline.
