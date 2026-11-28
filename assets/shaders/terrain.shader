@@ -38,6 +38,7 @@
 
 static const float kMapSide = 1024.0;   // TerrainTextures.h's kGroundMapSide
 static const float kShadeRange = 1.25;  // kGroundShadeRange
+static const float kSharper = -0.8;     // mip levels finer the grain is read, for ground seen at a shallow angle
 
 // The light on ground facing `n`. Vertex lit, the shading model's light from
 // the corners, with the strongest light's share there swapped for its share
@@ -109,12 +110,14 @@ float4 Shade(Fragment f)
             const float2 side = (facing.x > facing.z ? world.zy : world.xy) / (span * 1.6);
             p = lerp(p, side, step(facing.y, max(facing.x, facing.z)));
         }
-        grain = uTextureArray.Sample(uTextureArraySampler, float3(p, layer)).a;
+        // A finer level than the GPU would pick: seen at a shallow angle it
+        // picks by the longer way across a pixel, and the grain blurs away.
+        grain = uTextureArray.SampleBias(uTextureArraySampler, float3(p, layer), kSharper).a;
     }
     else if ((uTextures & 2) != 0)
     {
         const float4 share = saturate(float4(1.0 - colour.a - lies.b - lies.a, colour.a, lies.b, lies.a));
-        float4 layers = uTexture2.Sample(uTexture2Sampler, world.xz / span);
+        float4 layers = uTexture2.SampleBias(uTexture2Sampler, world.xz / span, kSharper);
         const float sideMask = uParams.y;
         if (sideMask > 0.5)
         {

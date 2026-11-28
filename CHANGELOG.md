@@ -6,6 +6,10 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- **Sharper ground at a shallow angle**: `terrain.shader` reads the grain
+  most of a mip level finer, so it no longer blurs away towards the middle
+  distance on a GPU without anisotropic filtering. No cost measured on the
+  RG40XX H.
 - **Snow on the ground**: where the scene's weather has snow lying
   (deki-3d's `SnowOn`), `terrain.shader` settles it by the ground map's
   finer normal and each layer's grain, so its edge follows the ground and
