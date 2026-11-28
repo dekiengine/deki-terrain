@@ -59,9 +59,10 @@ float3 GroundLight(Fragment f, float3 n)
         const float3 toward = -uLightDirection[0].xyz;
         const float change = max(dot(n, toward), 0.0) - max(dot(f.normal, toward), 0.0);
         // In its shadow, if it casts one, as much as reaches here, from the
-        // shading model rather than a shadow read of its own.
+        // shading model rather than a shadow read of its own (the clouds'
+        // shade in); without a shadow, under the clouds' shade.
         const float map = uLightCone[0].z;
-        const float reach = map > 1.5 ? f.shadow.y : (map > 0.5 ? f.shadow.x : 1.0);
+        const float reach = map > 1.5 ? f.shadow.y : (map > 0.5 ? f.shadow.x : f.clouds);
         light += uLightColor[0].rgb * (change * reach);
     }
     return clamp(light, 0.0, 2.0);

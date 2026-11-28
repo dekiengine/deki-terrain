@@ -6,6 +6,8 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- The finer ground's light from the sun is held back under cloud shade too
+  (`f.clouds`, or `f.shadow` when the sun casts shadows).
 - Pieces at the same distance are drawn in the same order every frame, so
   the sun's shadow map can be kept from one frame to the next.
 - **`terrain.shader` is lighter on a small GPU.** A steep layer is laid from
