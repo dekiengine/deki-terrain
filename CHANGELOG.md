@@ -27,6 +27,11 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
 
 ### Added
+- **Height Blend** (a terrain's Layers, 0 to 1): where layers meet, the one
+  whose photo stands higher wins, so rock breaks out of grass along a
+  ragged, natural edge rather than a fade. Baked into the ground map and the
+  layers' index, so it costs nothing to draw. `create_terrain` takes
+  `heightBlend` and `photoSpan`.
 - **Profiling scopes** for picking the pieces' levels of detail and the
   textures, shown in the editor Profiler's Timeline.
 - **Made in the editor, baked for the game.** A `.terrain` file holds the

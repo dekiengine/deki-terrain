@@ -578,3 +578,84 @@ TEST(TerrainFiles, AHeightmapIsReadBetweenItsPixels)
 }
 
 }  // namespace
+
+TEST(TerrainTextures, LayersMeetByHeightAlongARaggedEdge)
+{
+    const std::vector<uint8_t> surface = FlatSurface(33);
+    // Layer 0 on the left fading evenly into layer 1 on the right.
+    constexpr int kSide = 64;
+    std::vector<uint8_t> weights(static_cast<size_t>(kSide) * kSide * 2);
+    for (int y = 0; y < kSide; ++y)
+    {
+        for (int x = 0; x < kSide; ++x)
+        {
+            const uint8_t right = static_cast<uint8_t>(x * 255 / (kSide - 1));
+            weights[(static_cast<size_t>(y) * kSide + x) * 2 + 0] = static_cast<uint8_t>(255 - right);
+            weights[(static_cast<size_t>(y) * kSide + x) * 2 + 1] = right;
+        }
+    }
+    // Layer 0's photo in bumps, layer 1's level.
+    GroundPhoto photos[2];
+    ASSERT_TRUE(
+        photos[0].grain.Allocate(static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide, Deki::Memory::External));
+    for (int y = 0; y < kGroundPhotoSide; ++y)
+    {
+        for (int x = 0; x < kGroundPhotoSide; ++x)
+        {
+            photos[0].grain[static_cast<size_t>(y) * kGroundPhotoSide + x] = ((x / 128) + (y / 128)) % 2 ? 230 : 30;
+        }
+    }
+    float averages[2][3] = { { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } };
+    GroundMapSpec spec;
+    spec.surface = surface.data();
+    spec.surfaceResolution = 33;
+    spec.weights = weights.data();
+    spec.weightSide = kSide;
+    spec.layerCount = 2;
+    spec.average = averages;
+    spec.photos = photos;
+    spec.size = 240.0f;
+    spec.photoSpan = 6.0f;
+    const auto between = [&](float blend, int& leftShare, int& rightShare)
+    {
+        spec.heightBlend = blend;
+        Deki::Buffer<uint8_t> map;
+        EXPECT_TRUE(BuildGroundMap(spec, map));
+        // How many texels across the middle hold a real mix of the two.
+        int mixed = 0;
+        for (int y = 100; y < 900; y += 7)
+        {
+            for (int x = 300; x < 724; ++x)
+            {
+                const int share = MapTexel(map, x, y)[3];
+                mixed += share > 40 && share < 215;
+            }
+        }
+        leftShare = MapTexel(map, 5, 500)[3];
+        rightShare = MapTexel(map, kGroundMapSide - 5, 500)[3];
+        return mixed;
+    };
+    int left = 0, right = 0;
+    const int smooth = between(0.0f, left, right);
+    EXPECT_LT(left, 5);
+    EXPECT_GT(right, 250);
+    const int ragged = between(1.0f, left, right);
+    EXPECT_LT(ragged, smooth / 4) << "few texels are a mix: the layers meet along an edge";
+    EXPECT_LT(left, 5) << "away from where they meet, as it was";
+    EXPECT_GT(right, 250);
+}
+
+TEST(TerrainFiles, HeightBlendIsKeptInTheFile)
+{
+    TerrainSource source;
+    source.Reset(0.2f);
+    source.heightBlend = 0.6f;
+    source.photoSpan = 4.0f;
+    std::vector<uint8_t> bytes;
+    ASSERT_TRUE(EncodeTerrainSource(source, bytes));
+    TerrainSource back;
+    std::string error;
+    ASSERT_TRUE(DecodeTerrainSource(bytes.data(), bytes.size(), back, error)) << error;
+    EXPECT_NEAR(back.heightBlend, 0.6f, 0.01f);
+    EXPECT_FLOAT_EQ(back.photoSpan, 4.0f);
+}

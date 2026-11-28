@@ -29,7 +29,9 @@ struct SourceHeader
     int32_t layerCount = 0;
     int32_t weightSide = 0;
     uint8_t bakeGrain = 1;
-    uint8_t padding[3] = {};
+    uint8_t heightBlend = 0;  // of 255; 0 in a file from before it
+    uint8_t photoSpan = 0;    // quarter metres; 0 in a file from before it: 6 m
+    uint8_t padding = 0;
     // The generator.
     int32_t seed = 0;
     float mountains = 0.0f;
@@ -140,6 +142,8 @@ bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
     h.layerCount = source.LayerCount();
     h.weightSide = source.weightSide;
     h.bakeGrain = source.bakeGrain ? 1 : 0;
+    h.heightBlend = static_cast<uint8_t>(std::lround(std::clamp(source.heightBlend, 0.0f, 1.0f) * 255.0f));
+    h.photoSpan = static_cast<uint8_t>(std::lround(std::clamp(source.photoSpan * 4.0f, 1.0f, 255.0f)));
     const TerrainSpec& g = source.generator;
     h.seed = g.seed;
     h.mountains = g.mountains;
@@ -216,6 +220,8 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
     s.height = h.height;
     s.weightSide = h.weightSide;
     s.bakeGrain = h.bakeGrain != 0;
+    s.heightBlend = static_cast<float>(h.heightBlend) / 255.0f;
+    s.photoSpan = h.photoSpan > 0 ? static_cast<float>(h.photoSpan) / 4.0f : 6.0f;
     s.generator.seed = h.seed;
     s.generator.mountains = h.mountains;
     s.generator.features = h.features;
@@ -320,6 +326,10 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
     spec.weightSide = source.weightSide;
     spec.layerCount = layers;
     spec.average = averages;
+    spec.heightBlend = source.heightBlend;
+    spec.photos = made.data();
+    spec.size = source.size;
+    spec.photoSpan = source.photoSpan;
     Deki::Buffer<uint8_t> map;
     Deki::Buffer<uint8_t> grain;
     // The grain: with the base layers alone one image, a layer a channel;

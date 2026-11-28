@@ -4,6 +4,7 @@
 #include <deki/providers/Memory.h>
 
 #include <algorithm>
+#include <vector>
 #include <cmath>
 #include <cstring>
 
@@ -299,6 +300,132 @@ bool MapReady(const GroundMapSpec& spec)
 
 }  // namespace
 
+HeightBlend::HeightBlend(const GroundMapSpec& spec)
+{
+    const float blend = std::clamp(spec.heightBlend, 0.0f, 1.0f);
+    if (blend <= 0.0f || !spec.photos || spec.size <= 0.0f || spec.photoSpan <= 0.0f || spec.layerCount < 2)
+    {
+        return;
+    }
+    // The grain averaged down to about a ground map texel, so the edge it
+    // draws is as fine as the map can hold and no finer: finer would be
+    // noise. Each layer's stretched to the whole range, so every photo has
+    // its say, however flat.
+    const float mapTexel = spec.size / static_cast<float>(kGroundMapSide - 1);
+    const float grainTexel = spec.photoSpan / static_cast<float>(kGroundPhotoSide);
+    int factor = 1;
+    while (factor < 64 && grainTexel * static_cast<float>(factor * 2) <= mapTexel * 1.5f)
+    {
+        factor *= 2;
+    }
+    const int side = kGroundPhotoSide / factor;
+    if (!m_Heights.Allocate(static_cast<size_t>(side) * side * spec.layerCount, Deki::Memory::External))
+    {
+        return;
+    }
+    for (int layer = 0; layer < spec.layerCount; ++layer)
+    {
+        uint8_t* out = m_Heights.Data() + static_cast<size_t>(layer) * side * side;
+        const GroundPhoto& photo = spec.photos[layer];
+        if (photo.grain.Empty())
+        {
+            std::fill(out, out + static_cast<size_t>(side) * side, uint8_t{ 128 });
+            continue;
+        }
+        float lowest = 255.0f, highest = 0.0f;
+        std::vector<float> mean(static_cast<size_t>(side) * side);
+        for (int y = 0; y < side; ++y)
+        {
+            for (int x = 0; x < side; ++x)
+            {
+                float sum = 0.0f;
+                for (int by = 0; by < factor; ++by)
+                {
+                    const uint8_t* row = photo.grain.Data() + static_cast<size_t>(y * factor + by) * kGroundPhotoSide;
+                    for (int bx = 0; bx < factor; ++bx)
+                    {
+                        sum += row[x * factor + bx];
+                    }
+                }
+                const float m = sum / static_cast<float>(factor * factor);
+                mean[static_cast<size_t>(y) * side + x] = m;
+                lowest = std::min(lowest, m);
+                highest = std::max(highest, m);
+            }
+        }
+        const float range = highest - lowest;
+        for (size_t i = 0; i < mean.size(); ++i)
+        {
+            out[i] = range > 0.5f ? Byte((mean[i] - lowest) / range) : uint8_t{ 128 };
+        }
+    }
+    m_Layers = spec.layerCount;
+    m_Side = side;
+    m_Repeats = spec.size / spec.photoSpan;
+    m_Depth = blend;
+}
+
+float HeightBlend::HeightAt(int layer, float u, float v) const
+{
+    // Between the texels, repeating as the photo does on the ground.
+    const float x = u * m_Repeats * static_cast<float>(m_Side) - 0.5f;
+    const float y = v * m_Repeats * static_cast<float>(m_Side) - 0.5f;
+    const float fx = std::floor(x), fy = std::floor(y);
+    const float tx = x - fx, ty = y - fy;
+    const uint8_t* image = m_Heights.Data() + static_cast<size_t>(layer) * m_Side * m_Side;
+    const auto at = [&](int ix, int iy)
+    {
+        ix = ((ix % m_Side) + m_Side) % m_Side;
+        iy = ((iy % m_Side) + m_Side) % m_Side;
+        return static_cast<float>(image[static_cast<size_t>(iy) * m_Side + ix]) / 255.0f;
+    };
+    const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
+    const float top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * tx;
+    const float bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * tx;
+    return top + (bottom - top) * ty;
+}
+
+void HeightBlend::Apply(float u, float v, float* share) const
+{
+    if (!Blends())
+    {
+        return;
+    }
+    // Each layer that lies here stands as high as its share, plus its
+    // photo's own height; the ones within a band of the highest keep a
+    // share, by how far into it they reach. The band narrows as the blend
+    // grows, and a layer alone stays alone.
+    constexpr float kLies = 0.02f;
+    const float lift = 0.7f * m_Depth;
+    const float band = 0.5f - 0.44f * m_Depth;
+    float stands[kMaxTerrainLayers];
+    float highest = -1.0f;
+    int lying = 0;
+    for (int layer = 0; layer < m_Layers; ++layer)
+    {
+        if (share[layer] > kLies)
+        {
+            stands[layer] = share[layer] + lift * (HeightAt(layer, u, v) - 0.5f);
+            highest = std::max(highest, stands[layer]);
+            ++lying;
+        }
+    }
+    if (lying < 2)
+    {
+        return;
+    }
+    float sum = 0.0f;
+    for (int layer = 0; layer < m_Layers; ++layer)
+    {
+        share[layer] = share[layer] > kLies ? std::max(stands[layer] - (highest - band), 0.0f) : 0.0f;
+        sum += share[layer];
+    }
+    for (int layer = 0; layer < m_Layers; ++layer)
+    {
+        share[layer] /= sum;
+    }
+}
+
 bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
 {
     if (!MapReady(spec))
@@ -313,6 +440,7 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
     const float last = static_cast<float>(kGroundMapSide - 1);
     uint8_t* map = out.Data();
     float share[kMaxTerrainLayers] = {};
+    const HeightBlend blend(spec);
     for (int y = 0; y < kGroundMapSide; ++y)
     {
         const float v = static_cast<float>(y) / last;
@@ -322,6 +450,7 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
             float nx = 0.0f, nz = 0.0f, shade = 1.0f;
             SurfaceAt(spec.surface, spec.surfaceResolution, u, v, nx, nz, shade);
             SharesAt(spec, u, v, share);
+            blend.Apply(u, v, share);
             uint8_t* colour = map + (static_cast<size_t>(y) * kGroundMapWidth + x) * 4;
             for (int ch = 0; ch < 3; ++ch)
             {
@@ -474,10 +603,39 @@ bool BuildLayerIndex(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
         const float at = (static_cast<float>(i) + 0.5f) * static_cast<float>(side - 1) / static_cast<float>(side);
         return std::min(static_cast<size_t>(side - 1), static_cast<size_t>(at + 0.5f));
     };
+    const HeightBlend blend(spec);
+    float share[kMaxTerrainLayers] = {};
     for (size_t t = 0; t < texels; ++t)
     {
         const size_t from = nearest(t / side) * side + nearest(t % side);
-        const uint8_t* w = spec.weights + from * layers;
+        const uint8_t* stored = spec.weights + from * layers;
+        // As the ground map mixes them: by height, where it does.
+        float w[kMaxTerrainLayers];
+        for (int l = 0; l < layers; ++l)
+        {
+            w[l] = stored[l];
+        }
+        if (blend.Blends())
+        {
+            float sum = 0.0f;
+            for (int l = 0; l < layers; ++l)
+            {
+                sum += w[l];
+            }
+            if (sum > 0.0f)
+            {
+                for (int l = 0; l < layers; ++l)
+                {
+                    share[l] = w[l] / sum;
+                }
+                blend.Apply((static_cast<float>(t % side) + 0.5f) / static_cast<float>(side),
+                            (static_cast<float>(t / side) + 0.5f) / static_cast<float>(side), share);
+                for (int l = 0; l < layers; ++l)
+                {
+                    w[l] = share[l] * 255.0f;
+                }
+            }
+        }
         int first = 0, second = -1;
         for (int l = 1; l < layers; ++l)
         {
@@ -492,7 +650,7 @@ bool BuildLayerIndex(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
             }
         }
         const float a = w[first];
-        const float b = second >= 0 ? static_cast<float>(w[second]) : 0.0f;
+        const float b = second >= 0 ? w[second] : 0.0f;
         uint8_t* texel = out.Data() + t * 4;
         texel[0] = static_cast<uint8_t>(first);
         texel[1] = static_cast<uint8_t>(b > 0.0f ? second : first);

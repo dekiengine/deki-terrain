@@ -95,6 +95,37 @@ struct GroundMapSpec
     // Each layer's photo's average (GroundPhoto::average), its colour far
     // off; layerCount of them.
     const float (*average)[3] = nullptr;
+    // Height blending. 0 mixes layers smoothly where they meet. Up to 1,
+    // the layer whose photo stands higher there wins (its grain read as
+    // height: light is high), so grass creeps into the cracks of rock and
+    // layers meet along a ragged edge rather than a fade. It needs each
+    // layer's photo (layerCount of them; one without grain is level), the
+    // ground's size and how much of it a photo spans, both in metres.
+    float heightBlend = 0.0f;
+    const GroundPhoto* photos = nullptr;
+    float size = 0.0f;
+    float photoSpan = 6.0f;
+};
+
+/// `share` (spec.layerCount of them, adding up to 1) blended by height at
+/// (u, v) of the ground, as GroundMapSpec::heightBlend says; as it was
+/// where the spec blends smoothly. Exposed for its test.
+class DEKI_TERRAIN_API HeightBlend
+{
+public:
+    /// Reads the photos' grain down to the ground map's texel, once.
+    explicit HeightBlend(const GroundMapSpec& spec);
+    bool Blends() const { return m_Depth > 0.0f; }
+    void Apply(float u, float v, float* share) const;
+
+private:
+    float HeightAt(int layer, float u, float v) const;
+
+    Deki::Buffer<uint8_t> m_Heights;  // m_Layers images of m_Side a side
+    int m_Layers = 0;
+    int m_Side = 0;
+    float m_Repeats = 1.0f;  // photos across the ground
+    float m_Depth = 0.0f;
 };
 
 /// Past the base, each texel's two strongest layers, for the grain: RGBA8888,

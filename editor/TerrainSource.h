@@ -48,6 +48,11 @@ struct TerrainSource
     float size = 240.0f;
     float height = 40.0f;
     bool bakeGrain = true;  // the base layers' grain, for a shader that reads it
+    // How far layers meet by height rather than fading into each other, 0
+    // to 1 (GroundMapSpec::heightBlend), and how many metres a photo spans
+    // on the ground where they do (the shader's uParams.x; 6 as it draws).
+    float heightBlend = 0.0f;
+    float photoSpan = 6.0f;
     std::vector<TerrainLayer> layers = std::vector<TerrainLayer>(4);
     int32_t weightSide = 512;
     std::vector<uint16_t> heights;  // resolution x resolution

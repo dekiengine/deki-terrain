@@ -983,6 +983,16 @@ private:
             m_Loaded.clear();
         }
         ui.Hint(Tr("The first four layers cost no more than one to draw; more mix into the colour."));
+        float blend = m_Source.heightBlend;
+        if (ui.SliderField(Tr("Height Blend"), &blend, 0.0f, 1.0f))
+        {
+            TerrainSource after = m_Source;
+            after.heightBlend = blend;
+            Change(Tr("Blend a terrain's layers by height"), projectPath, relative, m_Bytes, after);
+            m_Loaded.clear();
+        }
+        ui.Hint(Tr("Where layers meet, the one whose photo stands higher wins: a ragged, natural edge rather than a "
+                   "fade. Baked into the ground, so it costs nothing to draw."));
     }
 
     void ImportHeightmap(const std::string& projectPath, const std::string& relative, const std::string& picked)
@@ -1162,6 +1172,8 @@ public:
 "layers":{"type":"array","items":{"type":"string"},"description":"Each layer's photo: a texture's GUID or project path"},
 "heightmap":{"type":"string","description":"A greyscale image (project path) for the heights, instead of the generator"},
 "bakeGrain":{"type":"boolean"},
+"heightBlend":{"type":"number","description":"0 to 1: layers meet by their photos' height, a ragged edge rather than a fade"},
+"photoSpan":{"type":"number","description":"Metres a photo spans on the ground (the shader's uParams.x), for heightBlend"},
 "generator":{"type":"object","description":"seed, mountains, features, warp, erosion, erodeSteps"},
 "rules":{"type":"object","description":"snowLine, shoreLine, bareEarth, and the layer each lays: ground, earth, rock, snow, sand (-1 none)"}},
 "required":["path"]})JSON";
@@ -1181,6 +1193,8 @@ public:
         s.size = args.value("size", s.size);
         s.height = args.value("height", s.height);
         s.bakeGrain = args.value("bakeGrain", s.bakeGrain);
+        s.heightBlend = args.value("heightBlend", s.heightBlend);
+        s.photoSpan = args.value("photoSpan", s.photoSpan);
         if (args.contains("layers") && args["layers"].is_array() && !args["layers"].empty())
         {
             s.layers.clear();
