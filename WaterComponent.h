@@ -1,0 +1,78 @@
+#pragma once
+
+#include "DekiTerrainAPI.h"
+
+#include "deki-3d/Mesh3D.h"
+#include "deki-3d/MeshSourceComponent.h"
+#include "deki-rendering/ShaderAsset.h"
+
+#include <deki/Color.h>
+#include <deki/assets/AssetRef.h>
+#include <deki/providers/Buffer.h>
+#include <deki/reflection/Property.h>
+
+#include <cstdint>
+
+namespace DekiTerrain
+{
+
+/// A sheet of water: a lake, a pond, the sea. It lies level at its object's
+/// height, Size across, centred on it; put it where the ground dips below it
+/// and the ground makes its shore. Put it on an object with a Mesh.
+///
+/// Its shader mirrors the sky more the lower the eye looks across it, shows
+/// its own colour looking down, ripples with the time and glints towards the
+/// sun. It takes the scene's light, shadows, cloud shade and haze as any lit
+/// mesh does. A board drawing in software draws it as a flat sheet of its
+/// colour.
+DEKI_CATEGORY("3D")
+DEKI_DISPLAY_NAME("Water")
+DEKI_DESCRIPTION("A level sheet of water that mirrors the sky and ripples: a lake, a pond, the sea. Put it on an "
+                 "object with a Mesh, at the height of the water.")
+class DEKI_TERRAIN_API WaterComponent : public Deki3D::MeshSourceComponent
+{
+public:
+    WaterComponent();
+    ~WaterComponent() override;
+
+    DEKI_TOOLTIP("How wide the sheet is, in metres. It is level, centred on the object, at the object's height.")
+    DEKI_UNIT(Distance)
+    DEKI_RANGE(1, 100000)
+    DEKI_EXPORT
+    float size = 500.0f;
+
+    DEKI_TOOLTIP("The water's own colour, seen looking down into it.")
+    DEKI_EXPORT
+    Deki::Color color = Deki::Color(22, 62, 92);
+
+    DEKI_TOOLTIP("How rough the surface is: 0 a still mirror, 1 a breeze's ripples.")
+    DEKI_SLIDER(0, 1)
+    DEKI_EXPORT
+    float ripples = 0.5f;
+
+    DEKI_TOOLTIP("How long a ripple is, in metres.")
+    DEKI_RANGE(0.1f, 100)
+    DEKI_EXPORT
+    float rippleSize = 3.0f;
+
+    DEKI_TOOLTIP("The shader that draws it: this package's shaders/water.shader, or your own copy.")
+    DEKI_EXPORT
+    Deki::AssetRef<DekiRendering::ShaderAsset> shader;
+
+    const Deki3D::Mesh3D* ProvideMesh() override;
+    const Deki3D::Material3D* ProvideMaterials(uint16_t& outCount) override;
+
+private:
+    /// Makes the sheet `across` metres wide: a grid, so the light and the
+    /// haze worked out at its corners follow it into the distance.
+    bool Build(float across);
+
+    Deki3D::Mesh3D m_Mesh;
+    Deki3D::Submesh3D m_Part;
+    Deki3D::Material3D m_Material;
+    Deki::Buffer<Deki3D::VertexPNTC> m_Vertices;
+    Deki::Buffer<uint16_t> m_Indices;
+    float m_Built = 0.0f;
+};
+
+}  // namespace DekiTerrain

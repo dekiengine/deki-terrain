@@ -27,6 +27,11 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
 
 ### Added
+- **Water**: a level sheet of water for a lake, a pond or the sea, beside a
+  Mesh. It mirrors the sky more the lower the eye looks across it, shows its
+  own colour looking down, ripples and glints towards the sun, and takes the
+  scene's light, shadows, cloud shade and haze (`shaders/water.shader`).
+  Size, Color, Ripples and Ripple Size.
 - **Height Blend** (a terrain's Layers, 0 to 1): where layers meet, the one
   whose photo stands higher wins, so rock breaks out of grass along a
   ragged, natural edge rather than a fade. Baked into the ground map and the

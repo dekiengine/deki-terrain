@@ -202,3 +202,28 @@ and snow, more bare earth lays more earth, and a rule's layer past the count
 falls to the ground layer; the `.terrain` file reads back as it was written;
 a baked terrain loads as it was baked, with or without grain; and a hole is
 cut from the ground, keeping its shape at the coarsest level.
+
+## Water
+
+Add an object with a **Mesh** and a **Water** at the height of the water: a
+level sheet, Size across, centred on the object. Where the ground dips below
+it the ground makes its shore, so a terrain with a basin has a lake, and one
+whose rules lay sand below a Shore Line has a beach round it.
+
+| Setting | What it does |
+|---|---|
+| Size | How wide the sheet is, in metres. |
+| Color | The water's own colour, seen looking down into it. |
+| Ripples | How rough the surface is: 0 a still mirror, 1 a breeze's ripples. |
+| Ripple Size | How long a ripple is, in metres. |
+
+It mirrors the scene's sky (the ambient light overhead, the haze's colour at
+the horizon), more at a grazing angle, and glints towards the strongest
+directional light. It does not mirror the ground or what stands on it.
+
+## Height Blend
+
+A terrain's **Height Blend** (0 to 1) makes layers meet by height: where two
+lie, the one whose photo stands higher wins, so rock breaks out of grass
+along a ragged edge rather than a fade. It is baked into the ground, so it
+costs nothing to draw.
