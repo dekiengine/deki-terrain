@@ -6,12 +6,17 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- **No skirts under the ground**: pieces no longer hang a wall below their
+  edges to hide cracks. Along a line between two pieces every level keeps
+  every corner, so they meet exactly at any pair of levels. The ground's
+  underside is clean and its bounds are the ground's own. A far piece costs
+  more triangles than before (a fan round its edge).
 - **Large grounds draw fast on a small GPU**: a baked terrain's pieces each
   own their corners, a coarser level's first (`PackTerrainMesh`). A GPU
   works on every vertex between the lowest and highest a draw names; drawn
   from one grid, each piece cost rows of the whole ground. A 513 ground
   2 km across went from 6 frames a second with GPU faults to 60 on the
-  RG40XX H. Baked terrains are made again (format 4).
+  RG40XX H. Baked terrains are made again (format 5).
 - A ground of 513 corners a side is cut into 16 pieces a side, not 8, so
   more of it is left out or drawn coarsely.
 - **Sharper ground at a shallow angle**: `terrain.shader` reads the grain

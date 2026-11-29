@@ -449,11 +449,7 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
     {
         ++levels;
     }
-    // A corner on a line between pieces, or on the edge, has a skirt corner below it.
-    const int borderLines = across + 1;
     const size_t gridCorners = static_cast<size_t>(n) * n;
-    const size_t skirtCorners =
-        static_cast<size_t>(borderLines) * n * 2 - static_cast<size_t>(borderLines) * borderLines;
     // The holes summed, so the holes in any square of cells are four reads.
     const int cellsAcross = n - 1;
     Deki::Buffer<int32_t> holeSum;
@@ -490,22 +486,6 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
         return at(x + w, z + h) - at(x, z + h) - at(x + w, z) + at(x, z);
     };
     const auto holesIn = [&](int x, int z, int s) { return holesInRect(x, z, s, s); };
-    // Whether a piece's edge, the stretch from t to t + s along it, has
-    // ground inside it to hang a skirt from: not where its cells are all
-    // holes, or the skirt would stand in the way into the cave. Edges: 0 the
-    // near (z0), 1 the far (z1), 2 the left (x0), 3 the right (x1).
-    const auto skirted = [&](int edge, int x0, int z0, int t, int s)
-    {
-        const int x1 = x0 + chunkCells;
-        const int z1 = z0 + chunkCells;
-        switch (edge)
-        {
-            case 0: return holesInRect(x0 + t, z0, s, 1) < s;
-            case 1: return holesInRect(x0 + t, z1 - 1, s, 1) < s;
-            case 2: return holesInRect(x0, z0 + t, 1, s) < s;
-            default: return holesInRect(x1 - 1, z0 + t, 1, s) < s;
-        }
-    };
     // Whether a coarse cell of `s` holds part of a hole, so is drawn as its
     // finest cells.
     const auto split = [&](int x, int z, int s)
@@ -513,27 +493,29 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
         const int in = holesIn(x, z, s);
         return in > 0 && in < s * s;
     };
-    // Which sides of a whole cell meet a split one in the same piece: 1 the
-    // left (-x), 2 the far (+z), 4 the right (+x), 8 the near (-z). Those
-    // sides take the split cell's corners too, or a crack opens along them.
+    // Which sides of a whole cell take every corner along them: 1 the left
+    // (-x), 2 the far (+z), 4 the right (+x), 8 the near (-z). A side on a
+    // line between two pieces does, so the pieces meet corner for corner
+    // whatever level each is drawn at; and a side that meets a split cell in
+    // the same piece. Without them a crack opens along the side.
     const auto splitSides = [&](int x, int z, int s)
     {
-        if (!holes || s < 2)
+        if (s < 2)
         {
             return 0;
         }
         const int px = x / chunkCells * chunkCells;
         const int pz = z / chunkCells * chunkCells;
         int sides = 0;
-        sides |= x - s >= px && split(x - s, z, s) ? 1 : 0;
-        sides |= z + s < pz + chunkCells && split(x, z + s, s) ? 2 : 0;
-        sides |= x + s < px + chunkCells && split(x + s, z, s) ? 4 : 0;
-        sides |= z - s >= pz && split(x, z - s, s) ? 8 : 0;
+        sides |= x == px ? (x > 0 ? 1 : 0) : (split(x - s, z, s) ? 1 : 0);
+        sides |= z + s == pz + chunkCells ? (z + s < cellsAcross ? 2 : 0) : (split(x, z + s, s) ? 2 : 0);
+        sides |= x + s == px + chunkCells ? (x + s < cellsAcross ? 4 : 0) : (split(x + s, z, s) ? 4 : 0);
+        sides |= z == pz ? (z > 0 ? 8 : 0) : (split(x, z - s, s) ? 8 : 0);
         return sides;
     };
     // The cells a coarse cell of `s` is drawn as: itself (as a fan from its
-    // middle when a side meets a split cell), none, or the finest cells round
-    // a hole.
+    // middle when a side takes every corner along it), none, or the finest
+    // cells round a hole.
     const auto cellsOf = [&](int x, int z, int s, auto&& quad, auto&& fan)
     {
         const int in = holesIn(x, z, s);
@@ -563,35 +545,6 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             }
         }
     };
-    // The stretches of skirt along a piece's edge from t to t + s: one, or
-    // where the cell inside it is split, one a finest cell, so the skirt
-    // follows the ground's edge.
-    const auto skirtSpans = [&](int edge, int x0, int z0, int t, int s, auto&& span)
-    {
-        int cx = x0 + t;
-        int cz = z0 + t;
-        switch (edge)
-        {
-            case 0: cz = z0; break;
-            case 1: cz = z0 + chunkCells - s; break;
-            case 2: cx = x0; break;
-            default: cx = x0 + chunkCells - s; break;
-        }
-        if (holes && s > 1 && split(cx, cz, s))
-        {
-            for (int f = t; f < t + s; ++f)
-            {
-                if (skirted(edge, x0, z0, f, 1))
-                {
-                    span(f, 1);
-                }
-            }
-        }
-        else if (skirted(edge, x0, z0, t, s))
-        {
-            span(t, s);
-        }
-    };
     const auto fanCorners = [](int s, int sides)
     {
         int count = 4;
@@ -605,19 +558,6 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
     for (int level = 0; level < levels; ++level)
     {
         const int s = 1 << level;
-        for (int cz = 0; cz < across; ++cz)
-        {
-            for (int cx = 0; cx < across; ++cx)
-            {
-                for (int t = 0; t < chunkCells; t += s)
-                {
-                    for (int edge = 0; edge < 4; ++edge)
-                    {
-                        skirtSpans(edge, cx * chunkCells, cz * chunkCells, t, s, [&](int, int) { indexTotal += 6; });
-                    }
-                }
-            }
-        }
         for (int z = 0; z < cellsAcross; z += s)
         {
             for (int x = 0; x < cellsAcross; x += s)
@@ -628,12 +568,10 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             }
         }
     }
-    Deki::Buffer<int32_t> skirtOf;
-    if (!out.vertices.Allocate(gridCorners + skirtCorners, Deki::Memory::External) ||
+    if (!out.vertices.Allocate(gridCorners, Deki::Memory::External) ||
         !out.indices.Allocate(indexTotal, Deki::Memory::External) ||
         !out.chunks.Allocate(static_cast<size_t>(across) * across, Deki::Memory::External) ||
-        !out.surface.Allocate(gridCorners * 4, Deki::Memory::External) ||
-        !skirtOf.Allocate(gridCorners, Deki::Memory::External))
+        !out.surface.Allocate(gridCorners * 4, Deki::Memory::External))
     {
         DEKI_LOG_ERROR("deki-terrain: no room for a mesh of %d x %d corners", n, n);
         return false;
@@ -695,7 +633,6 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
 
     // How far each piece's levels stray from the finest: at each corner, its
     // height against the coarser cell's, between that cell's corners.
-    float deepest = 0.0f;
     for (int cz = 0; cz < across; ++cz)
     {
         for (int cx = 0; cx < across; ++cx)
@@ -724,56 +661,15 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
                 }
                 chunk.error[level] = worst;
             }
-            deepest = std::max(deepest, chunk.error[levels - 1]);
-        }
-    }
-
-    // The skirts: a corner below each one on a line between pieces, as deep
-    // as the pieces it hangs between stray at their coarsest, so no crack
-    // shows; and no deeper, for through a hole into a cave the ground's
-    // underside shows, and a skirt there would stand in it.
-    const float skirtDepth = 2.0f * deepest + step;
-    // Two pieces side by side can stray opposite ways, so the gap between
-    // them is up to both their strays: the two largest round the corner.
-    const auto depthAt = [&](int x, int z)
-    {
-        float most = 0.0f;
-        float next = 0.0f;
-        for (int cz = std::max(0, (z - 1) / chunkCells); cz <= std::min(across - 1, z / chunkCells); ++cz)
-        {
-            for (int cx = std::max(0, (x - 1) / chunkCells); cx <= std::min(across - 1, x / chunkCells); ++cx)
-            {
-                const float error = out.chunks[static_cast<size_t>(cz) * across + cx].error[levels - 1];
-                next = std::max(next, std::min(most, error));
-                most = std::max(most, error);
-            }
-        }
-        return most + next + step * 0.25f;
-    };
-    size_t nextSkirt = gridCorners;
-    for (int z = 0; z < n; ++z)
-    {
-        for (int x = 0; x < n; ++x)
-        {
-            const size_t i = static_cast<size_t>(z) * n + x;
-            const bool onLine = x % chunkCells == 0 || z % chunkCells == 0;
-            skirtOf[i] = onLine ? static_cast<int32_t>(nextSkirt) : -1;
-            if (onLine)
-            {
-                VertexPNTC skirt = out.vertices[i];
-                skirt.position.y -= depthAt(x, z);
-                out.vertices[nextSkirt++] = skirt;
-            }
         }
     }
 
     // Each piece at each level: two triangles a cell, split along the
     // diagonal that follows the ground best, so ridges and gullies are not
-    // cut across; then its skirts, each facing out of the piece.
+    // cut across.
     uint32_t* indices = out.indices.Data();
     size_t k = 0;
     const auto corner = [n](int x, int z) { return static_cast<uint32_t>(z * n + x); };
-    const auto skirt = [&](int x, int z) { return static_cast<uint32_t>(skirtOf[static_cast<size_t>(z) * n + x]); };
     const auto triangle = [&](uint32_t a, uint32_t b, uint32_t c)
     {
         indices[k++] = a;
@@ -812,9 +708,8 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
                         triangle(b, c, d);
                     }
                 };
-                // A whole cell with the corners of the split cells beside
-                // it: a fan from its middle round all of them, in the same
-                // turn as quad's triangles.
+                // A whole cell with every corner along some of its sides: a fan from its middle round all of them, in
+                // the same turn as quad's triangles.
                 const auto fan = [&](int x, int z, int q, int sides)
                 {
                     const uint32_t middle = corner(x + q / 2, z + q / 2);
@@ -872,44 +767,12 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
                         cellsOf(x, z, s, quad, fan);
                     }
                 }
-                chunk.groundCount[level] = static_cast<uint32_t>(k) - chunk.firstIndex[level];
-                // Along the near edge (z0), facing -z; the far edge (z1), +z;
-                // the left (x0), -x; the right (x1), +x.
-                const auto hang = [&](int edge, int t, int q)
-                {
-                    switch (edge)
-                    {
-                        case 0:
-                            triangle(corner(x0 + t, z0), corner(x0 + t + q, z0), skirt(x0 + t, z0));
-                            triangle(corner(x0 + t + q, z0), skirt(x0 + t + q, z0), skirt(x0 + t, z0));
-                            break;
-                        case 1:
-                            triangle(corner(x0 + t, z1), skirt(x0 + t, z1), corner(x0 + t + q, z1));
-                            triangle(corner(x0 + t + q, z1), skirt(x0 + t, z1), skirt(x0 + t + q, z1));
-                            break;
-                        case 2:
-                            triangle(corner(x0, z0 + t), skirt(x0, z0 + t), corner(x0, z0 + t + q));
-                            triangle(corner(x0, z0 + t + q), skirt(x0, z0 + t), skirt(x0, z0 + t + q));
-                            break;
-                        default:
-                            triangle(corner(x1, z0 + t), corner(x1, z0 + t + q), skirt(x1, z0 + t));
-                            triangle(corner(x1, z0 + t + q), skirt(x1, z0 + t + q), skirt(x1, z0 + t));
-                            break;
-                    }
-                };
-                for (int t = 0; t < chunkCells; t += s)
-                {
-                    for (int edge = 0; edge < 4; ++edge)
-                    {
-                        skirtSpans(edge, x0, z0, t, s, [&](int f, int q) { hang(edge, f, q); });
-                    }
-                }
                 chunk.indexCount[level] = static_cast<uint32_t>(k) - chunk.firstIndex[level];
             }
         }
     }
 
-    // Each piece's bounds, its skirts' depth included.
+    // Each piece's bounds.
     for (int cz = 0; cz < across; ++cz)
     {
         for (int cx = 0; cx < across; ++cx)
@@ -925,13 +788,13 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
                     highest = std::max(highest, heights.At(x, z));
                 }
             }
-            chunk.boundsMin = Vector3(static_cast<float>(cx * chunkCells) * step - half, lowest - skirtDepth,
+            chunk.boundsMin = Vector3(static_cast<float>(cx * chunkCells) * step - half, lowest,
                                       static_cast<float>(cz * chunkCells) * step - half);
             chunk.boundsMax = Vector3(static_cast<float>((cx + 1) * chunkCells) * step - half, highest,
                                       static_cast<float>((cz + 1) * chunkCells) * step - half);
         }
     }
-    out.boundsMin = Vector3(low.x, low.y - skirtDepth, low.z);
+    out.boundsMin = low;
     out.boundsMax = high;
     return true;
 }

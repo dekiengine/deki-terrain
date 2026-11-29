@@ -70,11 +70,10 @@ constexpr int32_t kMaxLevels = 8;
 /// is every corner; each level after it every other corner of the one before.
 struct TerrainChunk
 {
-    Deki::Vector3 boundsMin;  // skirts included
+    Deki::Vector3 boundsMin;
     Deki::Vector3 boundsMax;
     uint32_t firstIndex[kMaxLevels] = {};
-    uint32_t indexCount[kMaxLevels] = {};   // the ground's triangles, then its skirts'
-    uint32_t groundCount[kMaxLevels] = {};  // of indexCount, the ground's
+    uint32_t indexCount[kMaxLevels] = {};
     // How far, at most, the level's ground is above or below the finest, in
     // the object's units.
     float error[kMaxLevels] = {};
@@ -86,12 +85,12 @@ struct TerrainChunk
 /// A made piece of ground. Owns its buffers.
 ///
 /// Corners are shared by every level: a coarser level uses fewer of them.
-/// Where two pieces meet at different levels the finer one has corners the
-/// coarser does not, which could open a crack; each piece hangs a skirt down
-/// from its edges, deeper than any level strays, so none shows.
+/// Along a line between two pieces every level keeps every corner, so the
+/// pieces meet corner for corner whatever level each is drawn at and no
+/// crack opens; a coarser level's cells there fan out to them.
 struct TerrainMesh
 {
-    // The grid's corners, row by row, `resolution` to a side; then the skirts'.
+    // The grid's corners, row by row, `resolution` to a side.
     // After PackTerrainMesh, piece by piece instead.
     Deki::Buffer<Deki3D::VertexPNTC> vertices;
     // Every piece at every level, where its TerrainChunk says.

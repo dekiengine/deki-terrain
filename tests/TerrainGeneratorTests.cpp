@@ -140,13 +140,13 @@ TEST(TerrainGenerator, PackedPiecesOwnTheirCorners)
             ASSERT_GE(highest, highestBefore);
             highestBefore = highest;
         }
-        // The coarsest level: two triangles and their skirts, a few corners.
+        // The coarsest level: the corners round the piece and its middle.
         uint32_t coarsest = 0;
         for (uint32_t i = 0; i < chunk.indexCount[packed.levels - 1]; ++i)
         {
             coarsest = std::max(coarsest, packed.indices[chunk.firstIndex[packed.levels - 1] + i] - next);
         }
-        EXPECT_LT(coarsest, 16u);
+        EXPECT_LE(coarsest, static_cast<uint32_t>(4 * packed.chunkCells));
         next = highestBefore + 1;
     }
     EXPECT_EQ(next, packed.VertexCount());
@@ -161,14 +161,14 @@ TEST(TerrainGenerator, MeshIsWellFormed)
     ASSERT_TRUE(BuildTerrainMesh(heights, mesh));
     const uint32_t n = static_cast<uint32_t>(heights.resolution);
     ASSERT_EQ(mesh.resolution, static_cast<int32_t>(n));
-    EXPECT_GT(mesh.VertexCount(), n * n);  // the grid, and the skirts below its lines
+    EXPECT_EQ(mesh.VertexCount(), n * n);
     EXPECT_EQ(mesh.ChunkCount(), static_cast<uint32_t>(mesh.chunksAcross * mesh.chunksAcross));
     EXPECT_EQ(mesh.surface.Count(), static_cast<size_t>(n) * n * 4);
     // Level 0 of every piece is every cell of the grid, once.
     uint32_t ground = 0;
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
-        ground += mesh.chunks[c].groundCount[0];
+        ground += mesh.chunks[c].indexCount[0];
     }
     EXPECT_EQ(ground, (n - 1) * (n - 1) * 6);
     for (uint32_t i = 0; i < mesh.IndexCount(); ++i)
@@ -192,7 +192,7 @@ TEST(TerrainGenerator, MeshIsWellFormed)
     EXPECT_NEAR(mesh.boundsMax.z, spec.size * 0.5f, 1e-3f);
 }
 
-TEST(TerrainGenerator, GroundFacesUpAndSkirtsFaceOut)
+TEST(TerrainGenerator, GroundFacesUp)
 {
     const TerrainSpec spec = Small();
     TerrainHeights heights;
@@ -202,7 +202,6 @@ TEST(TerrainGenerator, GroundFacesUpAndSkirtsFaceOut)
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
         const TerrainChunk& chunk = mesh.chunks[c];
-        const Deki::Vector3 middle = (chunk.boundsMin + chunk.boundsMax) * 0.5f;
         for (int level = 0; level < mesh.levels; ++level)
         {
             for (uint32_t i = 0; i < chunk.indexCount[level]; i += 3)
@@ -214,16 +213,54 @@ TEST(TerrainGenerator, GroundFacesUpAndSkirtsFaceOut)
                 const Deki::Vector3 u = b - a;
                 const Deki::Vector3 v = d - a;
                 const Deki::Vector3 facing(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x);
-                if (i < chunk.groundCount[level])
+                ASSERT_GT(facing.y, 0.0f);
+            }
+        }
+    }
+}
+
+TEST(TerrainGenerator, PiecesMeetCornerForCorner)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh));
+    ASSERT_GT(mesh.chunksAcross, 1);
+    const int n = mesh.resolution;
+    const int cells = mesh.chunkCells;
+    std::vector<uint8_t> used(static_cast<size_t>(n) * n);
+    for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
+    {
+        const TerrainChunk& chunk = mesh.chunks[c];
+        const int x0 = static_cast<int>(c % mesh.chunksAcross) * cells;
+        const int z0 = static_cast<int>(c / mesh.chunksAcross) * cells;
+        for (int level = 0; level < mesh.levels; ++level)
+        {
+            std::fill(used.begin(), used.end(), 0);
+            for (uint32_t i = 0; i < chunk.indexCount[level]; ++i)
+            {
+                used[mesh.indices[chunk.firstIndex[level] + i]] = 1;
+            }
+            // Every corner along a line shared with another piece, at any
+            // level: so no level of one leaves a gap against any of the other.
+            for (int t = 0; t <= cells; ++t)
+            {
+                if (x0 > 0)
                 {
-                    ASSERT_GT(facing.y, 0.0f);
+                    ASSERT_TRUE(used[static_cast<size_t>(z0 + t) * n + x0]) << "level " << level;
                 }
-                else
+                if (x0 + cells < n - 1)
                 {
-                    // A skirt stands upright and faces away from its piece's middle.
-                    const Deki::Vector3 centre = (a + b + d) * (1.0f / 3.0f);
-                    ASSERT_NEAR(facing.y, 0.0f, 1e-3f);
-                    ASSERT_GT(facing.x * (centre.x - middle.x) + facing.z * (centre.z - middle.z), 0.0f);
+                    ASSERT_TRUE(used[static_cast<size_t>(z0 + t) * n + x0 + cells]) << "level " << level;
+                }
+                if (z0 > 0)
+                {
+                    ASSERT_TRUE(used[static_cast<size_t>(z0) * n + x0 + t]) << "level " << level;
+                }
+                if (z0 + cells < n - 1)
+                {
+                    ASSERT_TRUE(used[static_cast<size_t>(z0 + cells) * n + x0 + t]) << "level " << level;
                 }
             }
         }
@@ -261,7 +298,7 @@ TEST(TerrainGenerator, NoCrackOpensRoundAHole)
         {
             // Each ground edge with how many triangles share it.
             std::vector<std::pair<uint64_t, int>> edges;
-            for (uint32_t i = 0; i < chunk.groundCount[level]; i += 3)
+            for (uint32_t i = 0; i < chunk.indexCount[level]; i += 3)
             {
                 const uint32_t* t = &mesh.indices[chunk.firstIndex[level] + i];
                 for (int e = 0; e < 3; ++e)
@@ -303,7 +340,7 @@ TEST(TerrainGenerator, NoCrackOpensRoundAHole)
                 ASSERT_TRUE(border || besideHole) << "a crack at level " << level << " from (" << ax << ", " << az
                                                   << ") to (" << bx << ", " << bz << ")";
             }
-            for (uint32_t i = 0; i < chunk.groundCount[level]; i += 3)
+            for (uint32_t i = 0; i < chunk.indexCount[level]; i += 3)
             {
                 const uint32_t at = chunk.firstIndex[level] + i;
                 const Deki::Vector3& a = mesh.vertices[mesh.indices[at]].position;
@@ -329,11 +366,12 @@ TEST(TerrainGenerator, LevelsGetCoarser)
         EXPECT_EQ(chunk.error[0], 0.0f);
         for (int level = 1; level < mesh.levels; ++level)
         {
-            EXPECT_LT(chunk.groundCount[level], chunk.groundCount[level - 1]);
+            EXPECT_LT(chunk.indexCount[level], chunk.indexCount[level - 1]);
             EXPECT_GE(chunk.error[level], chunk.error[level - 1]);
         }
-        // The coarsest is one cell: two triangles.
-        EXPECT_EQ(chunk.groundCount[mesh.levels - 1], 6u);
+        // The coarsest is one cell, fanned out to the corners along the
+        // lines it shares with other pieces.
+        EXPECT_LE(chunk.indexCount[mesh.levels - 1], static_cast<uint32_t>(4 * mesh.chunkCells * 3));
     }
 }
 

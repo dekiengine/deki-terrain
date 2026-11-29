@@ -502,14 +502,6 @@ void ColourTerrainMesh(const GroundMapSpec& spec, TerrainMesh& mesh)
             mesh.vertices[i].color = 0xFF000000u | (channel[2] << 16) | (channel[1] << 8) | channel[0];
         }
     }
-    // A skirt hangs below its corner, coloured as it is.
-    for (size_t i = static_cast<size_t>(n) * n; i < mesh.vertices.Count(); ++i)
-    {
-        const Deki3D::VertexPNTC& skirt = mesh.vertices[i];
-        const int x = std::clamp(static_cast<int>(std::lround(skirt.u * last)), 0, n - 1);
-        const int z = std::clamp(static_cast<int>(std::lround(skirt.v * last)), 0, n - 1);
-        mesh.vertices[i].color = mesh.vertices[static_cast<size_t>(z) * n + x].color;
-    }
 }
 
 bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float height, const TerrainMesh& mesh,

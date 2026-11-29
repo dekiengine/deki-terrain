@@ -98,10 +98,8 @@ them. The cells along a hole's
 edge are cut finer, as painted, by an alpha test: the pieces holding part of a
 hole draw with a second material whose texture is the mask (ALPHA8, 0 where
 the ground is open), after every other piece, so the rest of the ground keeps
-the GPU skipping what it hides. The pieces' skirts, which hide
-the cracks between pieces at different levels, hang only as deep as the
-pieces beside them stray, and none hangs from an edge whose ground is all
-hole, so a way into a cave is clear.
+the GPU skipping what it hides. Nothing hangs below the ground, so a way
+into a cave is clear.
 
 ## Baking
 
@@ -151,10 +149,11 @@ another range of it: nothing is made or sent to the GPU as the camera moves.
   mesh is made. As each view is drawn, a piece takes the coarsest level whose
   error covers no more than **Pixel Error** pixels on the screen at its
   distance. Smaller screens and farther ground take coarser levels.
-- **No cracks.** Where a fine piece meets a coarse one, the fine one has
-  corners the coarse one does not. Each piece hangs a skirt from its edges,
-  as deep as the two pieces beside it can stray between them, so no gap
-  shows through.
+- **No cracks.** Along a line between two pieces every level keeps every
+  corner, and a coarser level's cells there fan out to them. So two pieces
+  meet corner for corner whatever level each is drawn at, with nothing
+  hanging below the ground to hide a gap. A far piece is at least a fan
+  round its edge: four triangles a cell of its side, not two in all.
 - **Nothing off the screen.** A piece wholly outside the view is not drawn,
   and for a shadow map one outside the light's view; a shadow's detail follows
   the camera's.
@@ -187,8 +186,9 @@ textured ground's image 8 MB.
 
 `tests/TerrainGeneratorTests.cpp`: the same numbers make the same ground, the
 heights span the height asked for, erosion wears it, resolutions round to
-one more than a power of two, the mesh is well formed, its ground faces up
-and its skirts out, each level is coarser and strays further than the one
+one more than a power of two, the mesh is well formed, its ground faces up,
+pieces meet corner for corner at every level, a packed piece owns its
+corners, each level is coarser and strays further than the one
 before, near pieces are drawn finer than far ones and pieces behind the
 camera not at all, no crack opens round a hole at any level, and `Sample`
 agrees with the corners.

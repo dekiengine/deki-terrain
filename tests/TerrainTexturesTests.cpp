@@ -508,8 +508,8 @@ TEST(TerrainFiles, AHoleIsCutFromTheGround)
     uint32_t groundA = 0, groundB = 0;
     for (uint32_t c = 0; c < a.Mesh().ChunkCount(); ++c)
     {
-        groundA += a.Mesh().chunks[c].groundCount[0];
-        groundB += b.Mesh().chunks[c].groundCount[0];
+        groundA += a.Mesh().chunks[c].indexCount[0];
+        groundB += b.Mesh().chunks[c].indexCount[0];
     }
     EXPECT_LT(groundB, groundA * 85 / 100) << "about a quarter of the cells are gone";
     EXPECT_GT(groundB, groundA * 65 / 100);
@@ -518,7 +518,7 @@ TEST(TerrainFiles, AHoleIsCutFromTheGround)
     uint32_t coarseB = 0;
     for (uint32_t c = 0; c < b.Mesh().ChunkCount(); ++c)
     {
-        coarseB += b.Mesh().chunks[c].groundCount[coarse];
+        coarseB += b.Mesh().chunks[c].indexCount[coarse];
     }
     EXPECT_GT(coarseB, 0u);
     for (uint32_t i = 0; i < b.Mesh().IndexCount(); ++i)
