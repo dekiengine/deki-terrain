@@ -146,11 +146,13 @@ float4 Shade(Fragment f)
     // by the map's finer normal, so its edge follows the ground and not the
     // mesh's corners; wet, the light is already darker and the sheen comes
     // with the haze.
-    const float3 albedo = SnowOn(colour.rgb * (kShadeRange * 2.0 * grain), SnowLevel(n), grain);
     // Wet where the scene's water laps it (deki-3d's uWaterLevel): darker
     // in a band along the water line, fading out up the beach and down
-    // into the water, whose own colour takes over there.
+    // into the water, whose own colour takes over there. No snow lies on
+    // the wet ground, nor under the water.
     const float above = f.position.y - uWaterLevel;
-    const float wet = saturate(1.0 - above / kWetAbove) * saturate(1.0 + above / kWetUnder);
+    const float dry = saturate(above / kWetAbove);
+    const float wet = (1.0 - dry) * saturate(1.0 + above / kWetUnder);
+    const float3 albedo = SnowOn(colour.rgb * (kShadeRange * 2.0 * grain), SnowLevel(n) * dry, grain);
     return float4(albedo * GroundLight(f, n) * (1.0 - 0.32 * wet), 1.0);
 }

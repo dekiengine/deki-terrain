@@ -194,13 +194,63 @@ bool BuildGroundPhoto(const GroundImage& photo, GroundPhoto& out)
     {
         out.average[ch] = static_cast<float>(sum[ch] / kTexels) / 255.0f;
     }
-    // Each texel against the average, halved: 128 is the average, and twice
-    // the average is as light as a texel can be. A black photo has no grain.
+    // Each texel against the brightness round it, halved: 128 is that, and
+    // twice it is as light as a texel can be. Round it and not the whole
+    // photo's, so its lighter and darker patches are left out: laid side by
+    // side over a field, those are what shows the photo repeat, and its
+    // fine detail is what a grain is for. The average round a texel is over
+    // a box an eighth of the photo to each side, taken twice so it has no
+    // corners, and round the photo's edges as it repeats. A black photo has
+    // no grain.
     const float average = static_cast<float>(brightness / kTexels);
-    const float scale = average > 0.5f ? 0.5f / average : 0.0f;
+    if (average <= 0.5f)
+    {
+        std::memset(grain, 128, kTexels);
+        return true;
+    }
+    Deki::Buffer<float> round;
+    Deki::Buffer<float> line;
+    if (!round.Allocate(kTexels, Deki::Memory::External) || !line.Allocate(kSide, Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room for a ground photo's grain, %d x %d", kSide, kSide);
+        return false;
+    }
+    std::memcpy(round.Data(), bright.Data(), kTexels * sizeof(float));
+    constexpr int kReach = kSide / 8;
+    const float part = 1.0f / static_cast<float>(kReach * 2 + 1);
+    for (int pass = 0; pass < 4; ++pass)
+    {
+        // Along the rows, then down the columns; twice.
+        const bool down = (pass & 1) != 0;
+        for (int a = 0; a < kSide; ++a)
+        {
+            const auto at = [&](int b) -> float&
+            {
+                const int wrapped = b & (kSide - 1);
+                return round[down ? static_cast<size_t>(wrapped) * kSide + a
+                                  : static_cast<size_t>(a) * kSide + wrapped];
+            };
+            float sum = 0.0f;
+            for (int b = -kReach; b <= kReach; ++b)
+            {
+                sum += at(b);
+            }
+            for (int b = 0; b < kSide; ++b)
+            {
+                line[b] = sum * part;
+                sum += at(b + kReach + 1) - at(b - kReach);
+            }
+            for (int b = 0; b < kSide; ++b)
+            {
+                at(b) = line[b];
+            }
+        }
+    }
     for (size_t i = 0; i < kTexels; ++i)
     {
-        grain[i] = scale > 0.0f ? Byte(bright[i] * scale) : 128;
+        // Against the photo's own average where it is nearly black round a texel.
+        // (The sums drift by a hair: a flat photo is to come out at half way exactly.)
+        grain[i] = Byte(bright[i] * 0.5f / std::max(round[i], average * 0.25f) + 0.0005f);
     }
     return true;
 }

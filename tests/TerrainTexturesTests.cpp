@@ -59,27 +59,41 @@ TEST(TerrainTextures, FlatPhotoIsItsAverageInAnyFormat)
     }
 }
 
-TEST(TerrainTextures, PhotoIsItsColoursAgainstItsAverage)
+TEST(TerrainTextures, PhotoIsItsDetailAgainstWhatIsRoundIt)
 {
-    // Dark on the left half, light on the right: the average between, the
-    // dark below half way and the light above, as far either side.
+    // Fine stripes, dark and light: the average between, the dark below half
+    // way and the light above, as far either side.
     constexpr int kSide = 64;
-    std::vector<uint8_t> pixels(static_cast<size_t>(kSide) * kSide * 3);
-    for (int y = 0; y < kSide; ++y)
+    const auto photoOf = [&](int stripe)
     {
-        for (int x = 0; x < kSide; ++x)
+        std::vector<uint8_t> pixels(static_cast<size_t>(kSide) * kSide * 3);
+        for (int y = 0; y < kSide; ++y)
         {
-            uint8_t* p = pixels.data() + (static_cast<size_t>(y) * kSide + x) * 3;
-            p[0] = p[1] = p[2] = x < kSide / 2 ? 40 : 120;
+            for (int x = 0; x < kSide; ++x)
+            {
+                uint8_t* p = pixels.data() + (static_cast<size_t>(y) * kSide + x) * 3;
+                p[0] = p[1] = p[2] = (x / stripe) % 2 == 0 ? 40 : 120;
+            }
         }
-    }
+        return pixels;
+    };
+    const std::vector<uint8_t> fine = photoOf(4);
     GroundPhoto photo;
-    ASSERT_TRUE(BuildGroundPhoto(GroundImage{ pixels.data(), kSide, kSide, Deki3D::TexelFormat::RGB888 }, photo));
+    ASSERT_TRUE(BuildGroundPhoto(GroundImage{ fine.data(), kSide, kSide, Deki3D::TexelFormat::RGB888 }, photo));
     EXPECT_NEAR(photo.average[0] * 255.0f, 80.0f, 0.5f);
-    const uint8_t dark = GrainAt(photo, 10, 200);
-    const uint8_t light = GrainAt(photo, kGroundPhotoSide - 10, 200);
-    EXPECT_NEAR(dark, 64, 1);    // 40 / 80, halved
-    EXPECT_NEAR(light, 191, 1);  // 120 / 80, halved
+    const int step = kGroundPhotoSide / kSide;
+    EXPECT_NEAR(GrainAt(photo, 2 * step, 200), 64, 6);   // 40 / 80, halved
+    EXPECT_NEAR(GrainAt(photo, 6 * step, 200), 191, 6);  // 120 / 80, halved
+
+    // Dark on the left half, light on the right: patches that size are what
+    // shows a photo repeat, so they are evened out.
+    const std::vector<uint8_t> halves = photoOf(kSide / 2);
+    ASSERT_TRUE(BuildGroundPhoto(GroundImage{ halves.data(), kSide, kSide, Deki3D::TexelFormat::RGB888 }, photo));
+    const int dark = GrainAt(photo, kGroundPhotoSide / 4, 200);
+    const int light = GrainAt(photo, kGroundPhotoSide * 3 / 4, 200);
+    EXPECT_LE(dark, 128);
+    EXPECT_GE(light, 128);
+    EXPECT_LT(light - dark, 64);  // 127 apart against the whole photo's average
 }
 
 TEST(TerrainTextures, MissingPhotoMakesNothing)

@@ -46,27 +46,6 @@ static const float kSwash = 0.05;  // how far down the beach the edge draws back
 
 float4 Shade(Fragment f)
 {
-    // What is under the surface, before any light: the water's own colour
-    // in the deep. Nearer the shore, first of all (what is worked out early
-    // and kept as little is what a small GPU has room for): how deep it is
-    // here, and the bed showing through it.
-    float3 under = uColor.rgb;
-    float depth = 16.0;
-    if (uVariant != 2)
-    {
-        const float4 bed = uTexture1.Sample(uTexture1Sampler, f.uv);
-        depth = bed.a * bed.a * 16.0;
-        // How much of the way to where the bed is lost to sight: three
-        // times as deep as the eye sees clearly.
-        const float down = saturate(depth / max(uColor.a * 48.0, 0.15));
-        // How much of the bed the water lets through: all at the shore,
-        // none from there on.
-        const float through = (1.0 - down) * (1.0 - down) * (1.0 - down);
-        // The water's colour: pale over the sand, its own in the deep.
-        const float3 pale = uColor.rgb * 0.35 + float3(0.10, 0.36, 0.34);
-        under = lerp(lerp(pale, uColor.rgb, down), bed.rgb, through);
-    }
-
     const float3 eyeward = uEye - f.position;
     const float nearness = rsqrt(dot(eyeward, eyeward));
     // Ripples: the image of them read twice, at two sizes neither a whole
@@ -82,11 +61,42 @@ float4 Shade(Fragment f)
     // In patches, as a breeze ruffles some of a lake and leaves the rest.
     const float2 tilt = (first.rg + second.rg - 1.0) * (uParams.x * (0.092 + 0.172 * second.a));
 
+    // What is under the surface, before any light: the water's own colour
+    // in the deep. Nearer the shore, how deep it is here, and the bed
+    // showing through it.
+    float3 under = uColor.rgb;
+    float depth = 16.0;
+    if (uVariant != 2)
+    {
+        // (Read where the pixel is: read aside by the ripples' tilt, so the
+        // bed wavers, cost a Mali-G31 0.4 M cycles a frame.)
+        const float4 bed = uTexture1.Sample(uTexture1Sampler, f.uv);
+        depth = bed.a * bed.a * 16.0;
+        // How much of the way to where the bed is lost to sight: three
+        // times as deep as the eye sees clearly.
+        const float down = saturate(depth / max(uColor.a * 48.0, 0.15));
+        // How much of the bed the water lets through: all at the shore,
+        // none from there on.
+        const float through = (1.0 - down) * (1.0 - down) * (1.0 - down);
+        // The light the ripples gather on the bed in bright moving lines:
+        // where the two readings of the ripples' image agree.
+        const float lines = saturate(1.0 - abs(first.b - second.b) * 5.0);
+        const float3 lit = bed.rgb * (1.0 + lines * lines * uParams.x * 0.5);
+        // The water's colour: pale over the sand, its own in the deep.
+        const float3 pale = uColor.rgb * 0.35 + float3(0.10, 0.36, 0.34);
+        under = lerp(lerp(pale, uColor.rgb, down), lit, through);
+    }
+
     // How much it mirrors: nearly all at a grazing angle (Fresnel), by the
     // level surface so it does not glitter.
     const float away = 1.0 - saturate(eyeward.y * nearness);
     const float away2 = away * away;
-    float mirror = min(0.02 + 0.98 * away2 * away2, 0.92);
+    // Less where the breeze ruffles it: the patches show darker, the
+    // water's own colour, among the smooth ones that mirror.
+    // How far each ripple leans to the eye or away: one that leans away
+    // mirrors more, which is what draws the ripples on open water.
+    const float lean = dot(tilt, eyeward.xz) * nearness;
+    float mirror = saturate(min(0.02 + 0.98 * away2 * away2, 0.92) * (1.0 - 0.3 * second.a * uParams.x) - lean * 0.8);
 
     // The sky's colour at the horizon.
     float3 sky = (uHaze.a > 0.0 ? uHaze.rgb : uAmbient * 1.5) * 0.85;
@@ -96,7 +106,7 @@ float4 Shade(Fragment f)
         // tilt bends the line of sight: much less across than up and down,
         // which is why a mirror image in water is drawn out towards the
         // eye; and less towards the horizon, where the image ends.
-        const float2 bend = float2(tilt.x * 0.2, dot(tilt, eyeward.xz) * nearness * 0.7);
+        const float2 bend = float2(tilt.x * 0.2, lean * 0.7);
         // Read a texel of the image nearer the eye than the pixel: at the
         // far shore the image ends, and between its texels what is past
         // its end would show as a bright line.

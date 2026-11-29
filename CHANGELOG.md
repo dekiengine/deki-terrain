@@ -6,6 +6,17 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- **A ground photo's repeat no longer shows**: its grain is each texel
+  against the brightness round it, not against the whole photo's, so the
+  photo's lighter and darker patches, which is what showed it laid side by
+  side over a field, are left out. Nothing more is read to draw it. Baked
+  terrains are made again (format 6).
+- **Water has more to look at**: the light the ripples gather moves over
+  the bed in bright lines, a breeze's patches show darker among the smooth
+  water, and the ripples draw themselves on open water. All from the
+  images it read already: about 0.1 M GPU cycles a frame on the RG40XX H.
+- **No snow on the wet shore**: none lies on the ground the water laps,
+  nor under the water.
 - **Water costs much less to draw, and runs into the ground at its
   edge**: it draws the bed under it itself, from the Terrain's ground map,
   and is solid, so a GPU need not draw the ground there; only a film at the
