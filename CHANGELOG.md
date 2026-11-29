@@ -16,6 +16,11 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   (deki-3d's `uVariant`). The bed is lost to sight at three times Clear
   Depth, not 4.6. With a lake filling the screen the RG40XX H went from 37
   frames a second to 50 in the shallows and 60 over open water.
+- **Water holds 60 frames a second in the shallows on the RG40XX H** (it
+  was 50): the bed's colour and the water's depth are one image, so the
+  shallows read one image less; it takes what it mirrors to be far away, so
+  **Mirror Distance** is now the switch **Mirror Scene**; and the sun's
+  glint on the ripples is gone, which cost more than its share.
 - **No skirts under the ground**: pieces no longer hang a wall below their
   edges to hide cracks. A line between two pieces is drawn from the same
   corners at every level, one in four (`kEdgeStep`), so the pieces meet

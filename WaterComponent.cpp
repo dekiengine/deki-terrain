@@ -4,6 +4,7 @@
 
 #include "deki-3d/Mesh3DBackend.h"  // NextRevision
 #include "deki-3d/MeshComponent.h"
+#include "deki-rendering/Etc2.h"
 
 #include <deki/Object.h>
 #include <deki/Scene.h>
@@ -28,12 +29,69 @@ constexpr int kParts = 3;
 // How deep the film at the edge goes, in metres: water.shader fades the
 // water in over it.
 constexpr float kFilm = 0.3f;
-// The deepest the depth image tells apart, in metres, and its most texels to a side.
+// The deepest the bed's image tells apart, in metres, and its most texels to a side.
 constexpr float kDeepest = 16.0f;
 // The ripples' image: its side, a power of two.
 constexpr int kWaveShift = 6;
 constexpr int kWaveSide = 1 << kWaveShift;
-constexpr int kMostDepthSide = 1024;
+constexpr int kMostBedSide = 1024;
+
+// A ground map's colours, a texel at a time, however it is stored: on its
+// left half the ground's colour times its shade (TerrainTextures.h's
+// BuildGroundMap). An exported one is in ETC2 blocks; the last one decoded
+// is kept, as texels are asked for side by side.
+class GroundColours
+{
+public:
+    explicit GroundColours(const Deki3D::Texture3D& map)
+        : m_Map(map)
+    {
+        if (!map.Valid() || map.palette)
+        {
+            return;
+        }
+        m_Plain = map.format == Deki3D::TexelFormat::RGBA8888;
+        m_Blocks = Deki3D::IsCompressed(map.format);
+    }
+
+    bool Known() const { return m_Plain || m_Blocks; }
+    // The left half's side, in texels.
+    int Side() const { return m_Map.height; }
+
+    // Texel (x, y)'s colour, as the ground shows it: over the map's range of shade.
+    void At(int x, int y, uint8_t rgb[3])
+    {
+        const uint8_t* texel;
+        if (m_Plain)
+        {
+            texel = m_Map.pixels + (static_cast<size_t>(y) * m_Map.width + x) * 4;
+        }
+        else
+        {
+            const bool alpha = m_Map.format == Deki3D::TexelFormat::ETC2_RGBA8;
+            const size_t block = static_cast<size_t>(y / 4) * ((m_Map.width + 3) / 4) + x / 4;
+            if (block != m_Block)
+            {
+                DekiRendering::DecodeEtc2Block(alpha ? DekiRendering::Etc2Format::RGBA8
+                                                     : DekiRendering::Etc2Format::RGB8,
+                                               m_Map.pixels + block * (alpha ? 16 : 8), m_Texels);
+                m_Block = block;
+            }
+            texel = m_Texels + ((y & 3) * 4 + (x & 3)) * 4;
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            rgb[i] = static_cast<uint8_t>(std::min(texel[i] * kGroundShadeRange + 0.5f, 255.0f));
+        }
+    }
+
+private:
+    const Deki3D::Texture3D& m_Map;
+    bool m_Plain = false;
+    bool m_Blocks = false;
+    size_t m_Block = static_cast<size_t>(-1);
+    uint8_t m_Texels[64] = {};
+};
 
 // The scene's first Terrain.
 TerrainComponent* FirstTerrain(const Deki::Object* owner)
@@ -149,7 +207,7 @@ bool WaterComponent::BuildParts(float solidFrom)
     // Where a place on the sheet is on the ground, as the ground map and the
     // image of the depth are laid: 0 to 1 across it. Across the sheet itself
     // with no Terrain.
-    const bool known = m_DepthOf != 0 && m_GroundSize > 0.0f;
+    const bool known = m_BedOf != 0 && m_GroundSize > 0.0f;
     const auto onGround = [&](float x, float z, float& u, float& v)
     {
         if (known)
@@ -168,7 +226,7 @@ bool WaterComponent::BuildParts(float solidFrom)
     // anywhere in it, the deep where nothing of the bed shows anywhere in
     // it, the shallows otherwise. With no image of the depth, and off the
     // ground's edge, deep.
-    const int side = known ? static_cast<int>(m_Depth.width) : 0;
+    const int side = known ? static_cast<int>(m_Bed.width) : 0;
     const auto rootOf = [](float depth)
     { return static_cast<uint8_t>(std::min(std::sqrt(std::max(depth, 0.0f) / kDeepest), 1.0f) * 255.0f); };
     const uint8_t solidRoot = rootOf(solidFrom);
@@ -197,11 +255,12 @@ bool WaterComponent::BuildParts(float solidFrom)
         uint8_t most = 0;
         for (int tz = z0; tz <= z1; ++tz)
         {
-            const uint8_t* row = m_DepthPixels.Data() + static_cast<size_t>(tz) * side;
+            // How deep, in each texel's alpha.
+            const uint8_t* row = m_BedPixels.Data() + static_cast<size_t>(tz) * side * 4 + 3;
             for (int tx = x0; tx <= x1; ++tx)
             {
-                least = std::min(least, row[tx]);
-                most = std::max(most, row[tx]);
+                least = std::min(least, row[tx * 4]);
+                most = std::max(most, row[tx * 4]);
             }
         }
         if (most == 0)
@@ -374,7 +433,7 @@ bool WaterComponent::BuildWaves()
     return true;
 }
 
-void WaterComponent::RefreshDepth()
+void WaterComponent::RefreshBed()
 {
     const bool waves = BuildWaves();
     for (Deki3D::Material3D& material : m_Materials)
@@ -390,7 +449,7 @@ void WaterComponent::RefreshDepth()
     const Deki::Object* self = GetOwner();
     if (!asset || !asset->Valid() || !ground || !self)
     {
-        m_DepthOf = 0;
+        m_BedOf = 0;
         return;
     }
     // What it is made from: the ground's heights, and where the two lie.
@@ -405,69 +464,72 @@ void WaterComponent::RefreshDepth()
     const uint32_t revision = asset->Revision();
     uint64_t made = Mixed(14695981039346656037ull, numbers, sizeof(numbers));
     made = Mixed(made, &revision, sizeof(revision)) | 1u;
-    if (made != m_DepthOf)
+    if (made != m_BedOf)
     {
         // A texel a cell of the ground, about: the shore is as fine as the
         // ground that makes it.
         const TerrainHeights& heights = asset->Heights();
         int shift = 6;
-        while ((1 << shift) < kMostDepthSide && (1 << shift) < heights.resolution - 1)
+        while ((1 << shift) < kMostBedSide && (1 << shift) < heights.resolution - 1)
         {
             ++shift;
         }
         const int side = 1 << shift;
-        if (m_DepthPixels.Count() != static_cast<size_t>(side) * side &&
-            !m_DepthPixels.Allocate(static_cast<size_t>(side) * side, Deki::Memory::External))
+        const size_t bytes = static_cast<size_t>(side) * side * 4;
+        if (m_BedPixels.Count() != bytes && !m_BedPixels.Allocate(bytes, Deki::Memory::External))
         {
-            m_DepthOf = 0;
+            m_BedOf = 0;
             return;
         }
+        // The bed's colour: the ground's own, from its map; sand for a
+        // Terrain without one.
+        GroundColours colours(asset->Map());
+        const int mapSide = colours.Known() ? colours.Side() : 0;
         const float level = self->GetWorldY() - ground->GetWorldY();
         for (int z = 0; z < side; ++z)
         {
-            const float gz = ((static_cast<float>(z) + 0.5f) / static_cast<float>(side) - 0.5f) * heights.size;
+            const float v = (static_cast<float>(z) + 0.5f) / static_cast<float>(side);
+            const float gz = (v - 0.5f) * heights.size;
             for (int x = 0; x < side; ++x)
             {
-                const float gx = ((static_cast<float>(x) + 0.5f) / static_cast<float>(side) - 0.5f) * heights.size;
+                const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(side);
+                const float gx = (u - 0.5f) * heights.size;
                 const float depth = level - heights.Sample(gx, gz);
                 // The square root, so the shallows, where it matters, are
                 // told apart finely.
                 const float root = std::sqrt(std::min(std::max(depth, 0.0f), kDeepest) / kDeepest);
-                m_DepthPixels[static_cast<size_t>(z) * side + x] = static_cast<uint8_t>(root * 255.0f + 0.5f);
+                uint8_t* texel = m_BedPixels.Data() + (static_cast<size_t>(z) * side + x) * 4;
+                texel[0] = 158;
+                texel[1] = 143;
+                texel[2] = 108;
+                if (mapSide > 0)
+                {
+                    // The map's texel i of a side is at i / (side - 1) of the ground.
+                    colours.At(std::min(static_cast<int>(u * static_cast<float>(mapSide - 1) + 0.5f), mapSide - 1),
+                               std::min(static_cast<int>(v * static_cast<float>(mapSide - 1) + 0.5f), mapSide - 1),
+                               texel);
+                }
+                texel[3] = static_cast<uint8_t>(root * 255.0f + 0.5f);
             }
         }
-        m_Depth = Deki3D::Texture3D{};
-        m_Depth.pixels = m_DepthPixels.Data();
-        m_Depth.format = Deki3D::TexelFormat::ALPHA8;
-        m_Depth.width = static_cast<uint16_t>(side);
-        m_Depth.height = static_cast<uint16_t>(side);
-        m_Depth.widthShift = static_cast<uint8_t>(shift);
-        m_Depth.heightShift = static_cast<uint8_t>(shift);
-        m_Depth.filter = Deki::TextureFilter::Bilinear;
-        m_Depth.revision = Deki3D::NextRevision();
-        m_DepthOf = made;
+        m_Bed = Deki3D::Texture3D{};
+        m_Bed.pixels = m_BedPixels.Data();
+        m_Bed.format = Deki3D::TexelFormat::RGBA8888;
+        m_Bed.width = static_cast<uint16_t>(side);
+        m_Bed.height = static_cast<uint16_t>(side);
+        m_Bed.widthShift = static_cast<uint8_t>(shift);
+        m_Bed.heightShift = static_cast<uint8_t>(shift);
+        m_Bed.filter = Deki::TextureFilter::Bilinear;
+        m_Bed.revision = Deki3D::NextRevision();
+        m_BedOf = made;
     }
     m_GroundSize = asset->Heights().size;
     m_GroundX = self->GetWorldX() - ground->GetWorldX();
     m_GroundZ = self->GetWorldZ() - ground->GetWorldZ();
-    // The film and the shallows read how deep it is and the ground map, for
-    // the bed's colour; the deep neither.
-    const Deki3D::Texture3D& map = asset->Map();
-    if (!map.Valid() && !m_Sand.Valid())
-    {
-        // Sand, as the ground map holds a colour: over its range of shade.
-        static const uint8_t kSand[4] = { 126, 114, 86, 255 };
-        m_Sand.pixels = kSand;
-        m_Sand.format = Deki3D::TexelFormat::RGBA8888;
-        m_Sand.width = 1;
-        m_Sand.height = 1;
-        m_Sand.filter = Deki::TextureFilter::Point;
-        m_Sand.revision = Deki3D::NextRevision();
-    }
+    // The film and the shallows read the bed; the deep does not.
     for (const uint16_t part : { kShore, kShallow })
     {
-        m_Materials[part].shaderTextures[0] = &m_Depth;
-        m_Materials[part].shaderTextures[2] = map.Valid() ? &map : &m_Sand;
+        m_Materials[part].shaderTextures[0] = &m_Bed;
     }
 }
 
@@ -478,12 +540,12 @@ bool WaterComponent::Refresh()
     {
         Build(across);
     }
-    RefreshDepth();
+    RefreshBed();
     // Three times as deep as the eye sees clearly, the bed is lost to sight
     // (water.shader fades it out by there): solid from there on. Within what
     // the image tells apart.
     const float solidFrom = std::min(std::max(clearDepth, 0.05f) * 3.0f, kDeepest * 0.9f);
-    uint64_t parts = Mixed(m_DepthOf ^ 0x9E3779B97F4A7C15ull, &solidFrom, sizeof(solidFrom)) | 1u;
+    uint64_t parts = Mixed(m_BedOf ^ 0x9E3779B97F4A7C15ull, &solidFrom, sizeof(solidFrom)) | 1u;
     if (parts != m_PartsOf)
     {
         if (!BuildParts(solidFrom))
@@ -512,10 +574,10 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
             mesh->shader.ptr = nullptr;
             mesh->shader.loadAttempted = false;
         }
-        // uParams: how rough, how long a ripple is, and how far what it
-        // mirrors is. uColor: its colour.
+        // uParams: how rough, how long a ripple is, and whether it mirrors
+        // the scene. uColor: its colour.
         const Deki::Vector3 params(std::min(std::max(ripples, 0.0f), 1.0f), std::max(rippleSize, 0.1f),
-                                   std::max(mirrorDistance, 0.0f));
+                                   mirrorScene ? 1.0f : 0.0f);
         if (mesh->shaderParams != params)
         {
             mesh->shaderParams = params;

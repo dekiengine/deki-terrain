@@ -221,25 +221,25 @@ whose rules lay sand below a Shore Line has a beach round it.
 | Clear Depth | How deep the eye sees into it, in metres: the ground shows through water shallower than this. Small for murky water, large for a clear lake. |
 | Ripples | How rough the surface is: 0 a still mirror, 1 a breeze's ripples. |
 | Ripple Size | How long a ripple is, in metres. |
-| Mirror Distance | How far away what it mirrors is taken to be, in metres. 0: the sky's colour alone. |
+| Mirror Scene | Mirrors the hills, trees and clouds round it. Off: the sky's colour alone. |
 
-Over the scene's Terrain it knows how deep it is, from an image it makes of
-the ground under it (a texel a cell of the ground, made again when either
-moves or the terrain changes). In the shallows it is clear and pale, and the
+Over the scene's Terrain it knows how deep it is and what colour its bed
+is, from an image it makes of the ground under it (a texel a cell of the
+ground, made again when either moves or the terrain changes). In the shallows it is clear and pale, and the
 ground shows through; in the deep it is its own colour; and where it laps
-the shore a line of foam comes and goes. It is laid over the ground: deki-3d
-draws it after the solid meshes, wherever it is in the hierarchy. With no
-Terrain in the scene it is deep everywhere.
+the shore a faint line of foam comes and goes. It draws the bed under it
+itself and is solid; only a film at its very edge is laid over the ground,
+and fades into it. With no Terrain in the scene it is deep everywhere.
 
 It mirrors the scene, more at a grazing angle: the hills, trees and clouds
-round it, and glints towards the strongest directional light. Nothing is
+round it. Nothing is
 drawn twice for it: it mirrors the frame before this one (deki-3d's
 `LastFrameAt`), looked up where the mirrored line of sight leads. So what it
 mirrors is what was on the screen. Where that line leads off the screen, as
 when looking down at the water at your feet, it mirrors the sky's colour
-(the ambient light overhead, the haze's at the horizon), as it does on a
-board that draws in software. Things nearer than Mirror Distance sit a
-little off in the mirror; set it to about how far the far shore is. Where
+at the horizon, as it does on a board that draws in software. It takes what
+it mirrors to be far away, so things close to the water sit a little off in
+the mirror. Where
 the display shows the frame through the GPU, what is drawn over the scene (a
 HUD) is in the frame it mirrors too.
 

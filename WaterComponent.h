@@ -22,13 +22,13 @@ namespace DekiTerrain
 ///
 /// Its shader mirrors the scene more the lower the eye looks across it (the
 /// frame before, so nothing is drawn twice), shows its own colour looking
-/// down, ripples with the time and glints towards the sun. Over the scene's
-/// Terrain it knows how deep it is: clear in the shallows, where the ground
-/// shows through, its own colour in the deep, and foam where it laps the
-/// shore. It is laid over the ground, which deki-3d draws first wherever the
-/// two are in the hierarchy. It takes the scene's light, shadows, cloud shade and haze as
-/// any lit mesh does. A board drawing in software draws it as a flat sheet
-/// of its colour.
+/// down, and ripples with the time. Over the scene's Terrain it knows how
+/// deep it is: clear in the shallows, where the ground shows through, its
+/// own colour in the deep, and a faint line of foam where it laps the shore.
+/// It draws the bed under it itself and is solid; only a film at its very
+/// edge is laid over the ground. It takes the scene's light and haze as any
+/// lit mesh does; no shadow falls on it. A board drawing in software draws
+/// it as a flat sheet of its colour.
 DEKI_CATEGORY("3D")
 DEKI_DISPLAY_NAME("Water")
 DEKI_DESCRIPTION("A level sheet of water that mirrors the scene and ripples, clear in the shallows with foam "
@@ -68,13 +68,10 @@ public:
     DEKI_EXPORT
     float rippleSize = 3.0f;
 
-    DEKI_TOOLTIP("How far away what the water mirrors is taken to be, in metres: the hills, trees and clouds "
-                 "round it. It mirrors the picture on the screen, so nothing is drawn twice. 0: the sky's "
-                 "colour alone.")
-    DEKI_UNIT(Distance)
-    DEKI_RANGE(0, 100000)
+    DEKI_TOOLTIP("Mirrors the hills, trees and clouds round it. It mirrors the picture on the screen, so nothing "
+                 "is drawn twice. Off: the sky's colour alone.")
     DEKI_EXPORT
-    float mirrorDistance = 400.0f;
+    bool mirrorScene = true;
 
     DEKI_TOOLTIP("The shader that draws it: this package's shaders/water.shader, or your own copy.")
     DEKI_EXPORT
@@ -98,9 +95,9 @@ private:
     bool BuildParts(float solidFrom);
     /// Makes the image of the ripples (water.shader's uTexture2), once.
     bool BuildWaves();
-    /// Makes the image of how deep the water is over the scene's Terrain
+    /// Makes the image of the bed under the water, the scene's Terrain,
     /// again when either has changed; none where there is no Terrain.
-    void RefreshDepth();
+    void RefreshBed();
 
     Deki3D::Mesh3D m_Mesh;
     Deki3D::Submesh3D m_Parts[3];
@@ -110,18 +107,17 @@ private:
     Deki::Buffer<uint16_t> m_CornerAt;  // while a part is made: where each corner of the grid is in it
     Deki::Buffer<int8_t> m_CellPart;    // while the parts are made: each cell's, -1 for none
     float m_Built = 0.0f;
-    // How deep the water is across the Terrain (water.shader's uTexture1),
-    // laid as the ground map is, so one place on the ground reads both.
-    Deki3D::Texture3D m_Depth;
-    // The bed's colour for a Terrain without a ground map: sand, one texel.
-    Deki3D::Texture3D m_Sand;
+    // The bed across the Terrain (water.shader's uTexture1): the ground's
+    // colour, and how deep the water is over it. One image, so the shader
+    // reads both at once.
+    Deki3D::Texture3D m_Bed;
     // The Terrain's size, and where the sheet's middle is from the ground's;
     // a size of 0 with no Terrain.
     float m_GroundSize = 0.0f;
     float m_GroundX = 0.0f;
     float m_GroundZ = 0.0f;
-    Deki::Buffer<uint8_t> m_DepthPixels;
-    uint64_t m_DepthOf = 0;  // what it was made from; 0 for nothing
+    Deki::Buffer<uint8_t> m_BedPixels;
+    uint64_t m_BedOf = 0;    // what it was made from; 0 for nothing
     uint64_t m_PartsOf = 0;  // what the parts were made from; 0 for nothing
     // The ripples: which way the surface tilts (red and green), what breaks
     // the foam up along the shore (blue) and where a breeze ruffles it

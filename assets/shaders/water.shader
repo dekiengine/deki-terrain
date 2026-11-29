@@ -1,47 +1,48 @@
 // The water of the Water component (deki-terrain): a level sheet that
 // mirrors the scene, is clear in the shallows and its own colour in the
-// deep, runs into the ground at its edge, ripples and glints.
+// deep, runs into the ground at its edge, and ripples.
 //
 // What the Water gives it:
 //
 //   uParams.x  how rough the surface is, 0 to 1
 //   uParams.y  how long a ripple is, in metres
-//   uParams.z  how far away what it mirrors is taken to be, in metres; 0 to
-//              mirror the sky's colour alone
+//   uParams.z  above 0 to mirror the scene; 0 to mirror the sky's colour
+//              alone
 //   uColor     the water's own colour in the deep (rgb); how deep the eye
 //              sees into it, a sixteenth of the metres (a)
 //   uVariant   which part of the water this is: 0 the film at its edge,
 //              1 the shallows, 2 the deep
-//   uTexture1  how deep the water is over the ground, laid across the
-//              Terrain as its ground map is (f.uv is the place on the
-//              ground): in alpha the square root of a sixteenth of the
-//              metres, 0 at the shore and where the ground stands above it.
-//              Not given in the deep.
+//   uTexture1  the bed under the water, laid across the Terrain (f.uv is
+//              the place on the ground): the ground's own colour there
+//              (rgb), and how deep it lies (a): the square root of a
+//              sixteenth of the metres, 0 at the shore and where the ground
+//              stands above the water. Not given in the deep.
 //   uTexture2  the ripples, an image that repeats: which way the surface
 //              tilts (rg, half for level), what breaks the foam up along
 //              the shore (b) and where a breeze ruffles it (a)
-//   uTexture3  the Terrain's ground map (terrain.shader says what it holds),
-//              for the bed's colour; one sand-coloured texel for a
-//              Terrain without one. Not given in the deep.
 //
 // It mirrors the frame before this one (uLastFrame), looked up where the
 // mirrored line of sight leads, so hills, trees and clouds show in it
-// without being drawn twice. Where that leads off the screen, and on a GPU's
-// first frame, the sky's colour: the ambient light's overhead and the haze's
-// at the horizon (a Sky gives both). Its own colour is lit by the shading
-// model's light. The Water has no shadow fall on it, which what it mirrors
-// would hide.
+// without being drawn twice. What it mirrors is taken to be far away:
+// the place on the screen then comes from the line's direction alone, which
+// on a small GPU is a good part cheaper than from a point along it. Where
+// the line leads off the screen, and on a GPU's first frame, the sky's
+// colour at the horizon (the haze's, which a Sky gives; the ambient light's
+// without one). Its own colour is lit by the shading model's light. The
+// Water has no shadow fall on it, which what it mirrors would hide.
 //
-// It draws the bed under it itself, from the ground map, and is solid: the
-// GPU then need not draw the ground there, which on a small one costs more
-// than the water. Only in the film at its very edge is it laid over the
-// ground, and fades into it there. The bed is lost to sight three times as
-// deep as the eye sees clearly. Each part's program holds only its own way
-// through here (uVariant): the deep's is the shortest.
+// It draws the bed under it itself, and is solid: the GPU then need not
+// draw the ground there, which on a small one costs more than the water.
+// Only in the film at its very edge is it laid over the ground, and fades
+// into it there. The bed is lost to sight three times as deep as the eye
+// sees clearly. Each part's program holds only its own way through here
+// (uVariant): the deep's is the shortest.
+//
+// The bed is one image, and so one read, on purpose: with a fifth image
+// read in the shallows a Mali-G31 drew a lake filling the screen a fifth
+// slower.
 
-static const float kMapSide = 1024.0;   // TerrainTextures.h's kGroundMapSide
-static const float kShadeRange = 1.25;  // kGroundShadeRange
-static const float kFilm = 0.3;         // WaterComponent.cpp's kFilm: how deep the film at the edge goes, in metres
+static const float kFilm = 0.3;  // WaterComponent.cpp's kFilm: how deep the film at the edge goes, in metres
 
 float4 Shade(Fragment f)
 {
@@ -53,25 +54,21 @@ float4 Shade(Fragment f)
     float depth = 16.0;
     if (uVariant != 2)
     {
-        const float root = uTexture1.Sample(uTexture1Sampler, f.uv).a;
-        depth = root * root * 16.0;
+        const float4 bed = uTexture1.Sample(uTexture1Sampler, f.uv);
+        depth = bed.a * bed.a * 16.0;
         // How much of the way to where the bed is lost to sight: three
         // times as deep as the eye sees clearly.
         const float down = saturate(depth / max(uColor.a * 48.0, 0.15));
         // How much of the bed the water lets through: all at the shore,
         // none from there on.
         const float through = (1.0 - down) * (1.0 - down) * (1.0 - down);
-        // The bed: the ground's own colour there, from its map.
-        const float2 at = (f.uv * (kMapSide - 1.0) + 0.5) / kMapSide;
-        const float3 bed = uTexture3.Sample(uTexture3Sampler, float2(at.x * 0.5, at.y)).rgb * kShadeRange;
         // The water's colour: pale over the sand, its own in the deep.
         const float3 pale = uColor.rgb * 0.35 + float3(0.10, 0.36, 0.34);
-        under = lerp(lerp(pale, uColor.rgb, down), bed, through);
+        under = lerp(lerp(pale, uColor.rgb, down), bed.rgb, through);
     }
 
     const float3 eyeward = uEye - f.position;
     const float nearness = rsqrt(dot(eyeward, eyeward));
-    const float3 toEye = eyeward * nearness;
     // Ripples: the image of them read twice, at two sizes neither a whole
     // multiple of the other, the second turned a quarter round and bent by
     // the first, each drifting its own way, so no row of them repeats. Far
@@ -82,67 +79,43 @@ float4 Shade(Fragment f)
     const float4 first = uTexture2.Sample(uTexture2Sampler, q * 0.21 + t * float2(0.031, 0.017));
     const float4 second = uTexture2.Sample(uTexture2Sampler, float2(q.y, -q.x) * 0.127 + t * float2(-0.019, 0.027) +
                                                              first.rg * 0.08);
-    // In patches, as a breeze ruffles some of a lake and leaves the rest;
-    // and calmer far away, past 16 metres.
-    const float rough = uParams.x * (0.092 + 0.172 * second.a) * min(nearness * 16.0, 1.0);
-    const float2 tilt = (first.rg + second.rg - 1.0) * rough;
-    // Where the mirrored line of sight goes. The tilt is slight, so the
-    // surface's normal is taken as it is, not made a unit long; `facing` is
-    // how far the eye is round it.
-    const float3 n = float3(tilt.x, 1.0, tilt.y);
-    const float facing = dot(toEye, n);
-    const float3 mirrored = 2.0 * facing * n - toEye;
+    // In patches, as a breeze ruffles some of a lake and leaves the rest.
+    const float2 tilt = (first.rg + second.rg - 1.0) * (uParams.x * (0.092 + 0.172 * second.a));
 
     // How much it mirrors: nearly all at a grazing angle (Fresnel), by the
     // level surface so it does not glitter.
-    const float away = 1.0 - saturate(toEye.y);
+    const float away = 1.0 - saturate(eyeward.y * nearness);
     const float away2 = away * away;
-    float mirror = min(0.02 + 0.98 * away2 * away2 * away, 0.92);
+    float mirror = min(0.02 + 0.98 * away2 * away2, 0.92);
 
-    // The sun's glint where the ripples turn its light to the eye: only
-    // where the mirrored line of sight is near the sun's.
-    float glint = 0.0;
-    if (uLightCount > 0 && uLightPosition[0].w < 0.5)
-    {
-        const float turned = saturate(dot(mirrored, -uLightDirection[0].xyz) * 8.0 - 7.0);
-        const float turned2 = turned * turned;
-        glint = turned2 * turned2 * turned2 * f.clouds * 1.6;
-    }
-
-    // The sky there: the horizon's colour low down, the sky's light overhead.
-    const float3 overhead = uAmbient * 1.5;
-    const float3 horizon = uHaze.a > 0.0 ? uHaze.rgb : overhead;
-    float3 sky = lerp(horizon * 0.85, overhead, saturate(mirrored.y * 1.6));
+    // The sky's colour at the horizon.
+    float3 sky = (uHaze.a > 0.0 ? uHaze.rgb : uAmbient * 1.5) * 0.85;
     if (uParams.z > 0.0)
     {
-        // What it mirrors, that far along the mirrored line of sight. A
-        // ripple bends that line much less across than up and down, which
-        // is why a mirror image in water is drawn out towards the eye; and
-        // never below the water, where a ripple's tilt can send it.
-        // (A quarter of the way from the level mirror's line to the
-        // rippled one across, half way up and down.)
-        const float3 up = float3(0.5 * facing * tilt.x - toEye.x, max(facing, 0.02), 0.5 * facing * tilt.y - toEye.z);
-        // Where that was in the frame before (as LastFrameAt finds it), but
-        // held on the screen from side to side: a mirror image runs off the
-        // top of the screen, where the sky's colour takes over, and at the
-        // sides the last of it is nearer right than the sky's colour is.
-        const float4 clip = mul(uLastFrameAt, float4(f.position + up * uParams.z, 1.0));
-        if (clip.w > 0.0)
-        {
-            const float2 screen = float2(clamp(clip.x / clip.w, -0.98, 0.98), clip.y / clip.w);
-            const float inside = saturate((1.0 - abs(screen.y)) * 8.0);
-            const float3 seen = uLastFrame.SampleLevel(uLastFrameSampler, screen * 0.5 + 0.5, 0.0).rgb;
-            sky = lerp(sky, seen, inside);
-        }
+        // The mirrored line of sight: the eye's turned over, and never
+        // below level, where a ripple's tilt can send it. A ripple bends it
+        // much less across than up and down (a quarter as much here, of
+        // twice the tilt), which is why a mirror image in water is drawn
+        // out towards the eye.
+        const float lift = max(eyeward.y + dot(tilt, eyeward.xz), 0.0);
+        const float3 line = float3(0.5 * lift * tilt.x - eyeward.x, lift, 0.5 * lift * tilt.y - eyeward.z);
+        // Where that led in the frame before, for something far away. It
+        // runs off the top of the screen, where the sky's colour takes
+        // over; at the sides the frame's last column stands in, nearer
+        // right than the sky's colour is. Nowhere while there is no frame
+        // (uLastFrameAt all zero), or behind the eye.
+        const float4 clip = mul(uLastFrameAt, float4(line, 0.0));
+        const float near = 1.0 / max(clip.w, 0.001);
+        const float inside = saturate((clip.w - abs(clip.y)) * (8.0 * near));
+        const float3 seen = uLastFrame.SampleLevel(uLastFrameSampler, clip.xy * (0.5 * near) + 0.5, 0.0).rgb;
+        sky = lerp(sky, seen, inside);
     }
-    // The glint is mirrored light like the rest.
-    sky += uLightColor[0].rgb * glint;
 
     // Lit as the ground is, under what it mirrors: in full from 60 cm deep,
     // as at its edge it is a film over the ground.
     if (uVariant != 2)
     {
-        mirror *= smoothstep(0.0, 0.6, depth);
+        mirror *= saturate(depth * 1.67);
     }
     const float3 water = lerp(under * f.light, sky, mirror);
     if (uVariant != 0)
