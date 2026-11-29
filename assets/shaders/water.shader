@@ -21,15 +21,14 @@
 //              tilts (rg, half for level), what breaks the foam up along
 //              the shore (b) and where a breeze ruffles it (a)
 //
-// It mirrors the frame before this one (uLastFrame), looked up where the
-// mirrored line of sight leads, so hills, trees and clouds show in it
-// without being drawn twice. What it mirrors is taken to be far away:
-// the place on the screen then comes from the line's direction alone, which
-// on a small GPU is a good part cheaper than from a point along it. Where
-// the line leads off the screen, and on a GPU's first frame, the sky's
-// colour at the horizon (the haze's, which a Sky gives; the ambient light's
-// without one). Its own colour is lit by the shading model's light. The
-// Water has no shadow fall on it, which what it mirrors would hide.
+// It mirrors the scene's mirror image (deki-3d's uMirror), which is drawn
+// for it before the frame, at half the frame's size: the hills, trees and
+// clouds as a level mirror at its height shows them, from any angle. The
+// ripples move where each pixel reads it. With Mirror Scene off, the sky's
+// colour at the horizon (the haze's, which a Sky gives; the ambient
+// light's without one). Its own colour is lit by the shading model's
+// light. The Water has no shadow fall on it, which what it mirrors would
+// hide.
 //
 // It draws the bed under it itself, and is solid: the GPU then need not
 // draw the ground there, which on a small one costs more than the water.
@@ -42,7 +41,8 @@
 // read in the shallows a Mali-G31 drew a lake filling the screen a fifth
 // slower.
 
-static const float kFilm = 0.3;  // WaterComponent.cpp's kFilm: how deep the film at the edge goes, in metres
+static const float kFilm = 0.3;    // WaterComponent.cpp's kFilm: how deep the film at the edge goes, in metres
+static const float kSwash = 0.05;  // how far down the beach the edge draws back as it laps, in metres of height
 
 float4 Shade(Fragment f)
 {
@@ -92,30 +92,33 @@ float4 Shade(Fragment f)
     float3 sky = (uHaze.a > 0.0 ? uHaze.rgb : uAmbient * 1.5) * 0.85;
     if (uParams.z > 0.0)
     {
-        // The mirrored line of sight: the eye's turned over, and never
-        // below level, where a ripple's tilt can send it. A ripple bends it
-        // much less across than up and down (a quarter as much here, of
-        // twice the tilt), which is why a mirror image in water is drawn
-        // out towards the eye.
-        const float lift = max(eyeward.y + dot(tilt, eyeward.xz), 0.0);
-        const float3 line = float3(0.5 * lift * tilt.x - eyeward.x, lift, 0.5 * lift * tilt.y - eyeward.z);
-        // Where that led in the frame before, for something far away. It
-        // runs off the top of the screen, where the sky's colour takes
-        // over; at the sides the frame's last column stands in, nearer
-        // right than the sky's colour is. Nowhere while there is no frame
-        // (uLastFrameAt all zero), or behind the eye.
-        const float4 clip = mul(uLastFrameAt, float4(line, 0.0));
-        const float near = 1.0 / max(clip.w, 0.001);
-        const float inside = saturate((clip.w - abs(clip.y)) * (8.0 * near));
-        const float3 seen = uLastFrame.SampleLevel(uLastFrameSampler, clip.xy * (0.5 * near) + 0.5, 0.0).rgb;
-        sky = lerp(sky, seen, inside);
+        // What the mirror shows behind this pixel, moved as the ripples'
+        // tilt bends the line of sight: much less across than up and down,
+        // which is why a mirror image in water is drawn out towards the
+        // eye; and less towards the horizon, where the image ends.
+        const float2 bend = float2(tilt.x * 0.2, dot(tilt, eyeward.xz) * nearness * 0.7);
+        // Read a texel of the image nearer the eye than the pixel: at the
+        // far shore the image ends, and between its texels what is past
+        // its end would show as a bright line.
+        sky = MirrorAt(f.pixel - float2(0.0, 2.5), bend * min((1.0 - away) * 6.0, 1.0));
+    }
+    // The sun's glint where the ripples turn its light to the eye: only
+    // where the mirrored line of sight is near the sun's.
+    if (uLightCount > 0 && uLightPosition[0].w < 0.5)
+    {
+        const float3 toEye = eyeward * nearness;
+        const float3 n = float3(tilt.x, 1.0, tilt.y);
+        const float3 mirrored = 2.0 * dot(toEye, n) * n - toEye;
+        const float turned = saturate(dot(mirrored, -uLightDirection[0].xyz) * 8.0 - 7.0);
+        const float turned2 = turned * turned;
+        sky += uLightColor[0].rgb * (turned2 * turned2 * turned2 * 1.6);
     }
 
-    // Lit as the ground is, under what it mirrors: in full from 60 cm deep,
+    // Lit as the ground is, under what it mirrors: in full from 25 cm deep,
     // as at its edge it is a film over the ground.
     if (uVariant != 2)
     {
-        mirror *= saturate(depth * 1.67);
+        mirror *= saturate(depth * 4.0);
     }
     const float3 water = lerp(under * f.light, sky, mirror);
     if (uVariant != 0)
@@ -123,16 +126,17 @@ float4 Shade(Fragment f)
         return float4(water, 1.0);
     }
 
-    // In the film at the edge. Where it laps the shore: a thin line in the
-    // last centimetres that comes and goes, broken along its length, and
-    // faint, so the edge stays soft.
-    float foam = 0.0;
-    if (depth < 0.12)
-    {
-        const float lap = 0.5 + 0.5 * sin(t * 0.9 + first.b * 6.0);
-        foam = saturate(depth * 30.0) * saturate(1.0 - depth / (0.04 + 0.08 * lap)) * (0.15 + 0.3 * first.b);
-    }
-    // It is laid over the ground there, and comes in with its depth, so the
-    // two run into each other.
-    return float4(lerp(water, f.light * 0.95, foam), max(smoothstep(0.0, kFilm, depth), foam));
+    // In the film at the edge, which is laid over the ground. The water
+    // laps up the beach, as far as the sheet lies, and draws back, a little
+    // out of step along the shore; the ground it leaves is wet (the
+    // terrain's shader darkens it along the water line).
+    const float lap = 0.5 + 0.5 * sin(t * 0.8 + first.b * 5.0 + second.b * 3.0);
+    const float reach = depth - kSwash * (1.0 - lap);
+    // It comes in with its depth, so it and the ground run into each other.
+    const float covers = saturate(reach / kFilm);
+    // Foam along its edge: a thin broken line, more of it on the way up
+    // the beach than on the way back.
+    const float edge = saturate(reach * 40.0) * saturate(1.0 - reach / (0.03 + 0.03 * lap));
+    const float foam = edge * (0.25 + 0.45 * first.b) * (0.5 + 0.5 * lap);
+    return float4(lerp(water, f.light * 0.95, foam), max(covers, foam));
 }

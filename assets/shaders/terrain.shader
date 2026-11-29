@@ -39,6 +39,8 @@
 static const float kMapSide = 1024.0;   // TerrainTextures.h's kGroundMapSide
 static const float kShadeRange = 1.25;  // kGroundShadeRange
 static const float kSharper = -0.8;     // mip levels finer the grain is read, for ground seen at a shallow angle
+static const float kWetAbove = 0.22;    // how far above the scene's water the ground is wet, in metres
+static const float kWetUnder = 0.3;     // and how far under it the wet look goes on
 
 // The light on ground facing `n`. Vertex lit, the shading model's light from
 // the corners, with the strongest light's share there swapped for its share
@@ -81,6 +83,13 @@ float4 Shade(Fragment f)
     // The ground map where this pixel is, between its texels.
     const float2 at = (f.uv * (kMapSide - 1.0) + 0.5) / kMapSide;
     const float4 colour = uTexture1.Sample(uTexture1Sampler, float2(at.x * 0.5, at.y));
+    // In a mirror image (water's), the ground's colour under the shading
+    // model's light: its grain and the finer light are lost in a small
+    // image bent by ripples, and cost as much there as here.
+    if (uInMirror != 0)
+    {
+        return float4(SnowOn(colour.rgb * kShadeRange, SnowLevel(f.normal), 0.5) * f.light, 1.0);
+    }
     const float4 lies = uTexture1.Sample(uTexture1Sampler, float2(at.x * 0.5 + 0.5, at.y));
     const float2 nxz = lies.rg * 2.0 - 1.0;
     const float3 own = float3(nxz.x, sqrt(saturate(1.0 - dot(nxz, nxz))), nxz.y);
@@ -138,5 +147,10 @@ float4 Shade(Fragment f)
     // mesh's corners; wet, the light is already darker and the sheen comes
     // with the haze.
     const float3 albedo = SnowOn(colour.rgb * (kShadeRange * 2.0 * grain), SnowLevel(n), grain);
-    return float4(albedo * GroundLight(f, n), 1.0);
+    // Wet where the scene's water laps it (deki-3d's uWaterLevel): darker
+    // in a band along the water line, fading out up the beach and down
+    // into the water, whose own colour takes over there.
+    const float above = f.position.y - uWaterLevel;
+    const float wet = saturate(1.0 - above / kWetAbove) * saturate(1.0 + above / kWetUnder);
+    return float4(albedo * GroundLight(f, n) * (1.0 - 0.32 * wet), 1.0);
 }

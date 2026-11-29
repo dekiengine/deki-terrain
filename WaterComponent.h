@@ -21,8 +21,8 @@ namespace DekiTerrain
 /// and the ground makes its shore. Put it on an object with a Mesh.
 ///
 /// Its shader mirrors the scene more the lower the eye looks across it (the
-/// frame before, so nothing is drawn twice), shows its own colour looking
-/// down, and ripples with the time. Over the scene's Terrain it knows how
+/// scene's mirror image, which deki-3d draws for it), shows its own colour
+/// looking down, ripples with the time and glints towards the sun. Over the scene's Terrain it knows how
 /// deep it is: clear in the shallows, where the ground shows through, its
 /// own colour in the deep, and a faint line of foam where it laps the shore.
 /// It draws the bed under it itself and is solid; only a film at its very
@@ -68,8 +68,8 @@ public:
     DEKI_EXPORT
     float rippleSize = 3.0f;
 
-    DEKI_TOOLTIP("Mirrors the hills, trees and clouds round it. It mirrors the picture on the screen, so nothing "
-                 "is drawn twice. Off: the sky's colour alone.")
+    DEKI_TOOLTIP("Mirrors the hills, trees and clouds round it, from any angle: the scene is drawn once more for "
+                 "it, small. Off: the sky's colour alone, which costs less.")
     DEKI_EXPORT
     bool mirrorScene = true;
 

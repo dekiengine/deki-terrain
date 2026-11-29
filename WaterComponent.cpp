@@ -568,6 +568,10 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
         // Lit, so it takes the scene's light; it casts no shadow.
         mesh->shading = Deki3D::ShadingModel::VertexLit;
         mesh->castShadows = false;
+        // The scene's mirror image is drawn for it.
+        mesh->mirrorsScene = mirrorScene;
+        // The ground is wet where it laps it (terrain.shader).
+        mesh->levelWater = true;
         if (mesh->shader.guid != shader.guid)
         {
             mesh->shader.guid = shader.guid;

@@ -221,7 +221,7 @@ whose rules lay sand below a Shore Line has a beach round it.
 | Clear Depth | How deep the eye sees into it, in metres: the ground shows through water shallower than this. Small for murky water, large for a clear lake. |
 | Ripples | How rough the surface is: 0 a still mirror, 1 a breeze's ripples. |
 | Ripple Size | How long a ripple is, in metres. |
-| Mirror Scene | Mirrors the hills, trees and clouds round it. Off: the sky's colour alone. |
+| Mirror Scene | Mirrors the hills, trees and clouds round it, from any angle: the scene is drawn once more for it, small. Off: the sky's colour alone, which costs less. |
 
 Over the scene's Terrain it knows how deep it is and what colour its bed
 is, from an image it makes of the ground under it (a texel a cell of the
@@ -232,16 +232,19 @@ itself and is solid; only a film at its very edge is laid over the ground,
 and fades into it. With no Terrain in the scene it is deep everywhere.
 
 It mirrors the scene, more at a grazing angle: the hills, trees and clouds
-round it. Nothing is
-drawn twice for it: it mirrors the frame before this one (deki-3d's
-`LastFrameAt`), looked up where the mirrored line of sight leads. So what it
-mirrors is what was on the screen. Where that line leads off the screen, as
-when looking down at the water at your feet, it mirrors the sky's colour
-at the horizon, as it does on a board that draws in software. It takes what
-it mirrors to be far away, so things close to the water sit a little off in
-the mirror. Where
-the display shows the frame through the GPU, what is drawn over the scene (a
-HUD) is in the frame it mirrors too.
+round it, and glints towards the strongest directional light. Where the
+display draws through OpenGL the scene is drawn once more for it, small
+(half the frame's size) and turned over in the water's plane (deki-3d's
+`MirrorAt`), so what it mirrors is right from any angle: looking down at
+the water at your feet, the hills' tops are in it though they are off the
+screen. The ground draws into that image with its colour and light alone,
+and nothing laid over the scene (rain, the water's own edge) is in it. With
+Mirror Scene off, and on a board that draws in software, it mirrors the
+sky's colour at the horizon.
+
+Along the shore the ground is wet: the terrain's shader darkens a band of
+it at the water line, and the water's edge laps up the beach and draws
+back.
 
 ## Height Blend
 

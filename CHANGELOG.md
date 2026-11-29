@@ -16,11 +16,23 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   (deki-3d's `uVariant`). The bed is lost to sight at three times Clear
   Depth, not 4.6. With a lake filling the screen the RG40XX H went from 37
   frames a second to 50 in the shallows and 60 over open water.
-- **Water holds 60 frames a second in the shallows on the RG40XX H** (it
-  was 50): the bed's colour and the water's depth are one image, so the
-  shallows read one image less; it takes what it mirrors to be far away, so
-  **Mirror Distance** is now the switch **Mirror Scene**; and the sun's
-  glint on the ripples is gone, which cost more than its share.
+- **Water mirrors the scene from any angle**: it reads the scene's mirror
+  image (deki-3d's `MirrorAt`), drawn for it before each frame at half the
+  frame's size, in place of the frame before. Looking down at it, the
+  hills' tops and the sky are in it though they are off the screen.
+  **Mirror Distance** is now the switch **Mirror Scene**. The terrain
+  draws into the image with its colour and the shading model's light
+  alone. About 1.3 M GPU cycles a frame on the RG40XX H.
+- **A shore that reads as one**: the ground is wet along the water line
+  (the terrain's shader darkens a band of it from deki-3d's `uWaterLevel`,
+  fading out up the beach and down into the water), the water's edge laps
+  up the beach and draws back with a broken line of foam, and the water
+  mirrors from 25 cm deep, not 60.
+- **Water costs less**: the bed's colour and the water's depth are one
+  image, so the shallows read one image less. Standing in the shallows
+  with the lake across the screen, the RG40XX H holds a steady 30 frames a
+  second with its GPU clock at its lowest (about 12 M cycles of the 21.6 M
+  a frame has there), mirror image and glint included.
 - **No skirts under the ground**: pieces no longer hang a wall below their
   edges to hide cracks. A line between two pieces is drawn from the same
   corners at every level, one in four (`kEdgeStep`), so the pieces meet
