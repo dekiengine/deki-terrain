@@ -246,6 +246,15 @@ Along the shore the ground is wet: the terrain's shader darkens a band of
 it at the water line, and the water's edge laps up the beach and draws
 back.
 
+## Detail
+
+The Terrain's **Detail** says how much fine detail the ground is drawn
+with. **Low**: the ground map's colour and light alone, the cheapest.
+**Medium** (the default): the layers' grain too, the photos' fine detail.
+**High**: the grain's relief as well, so the ground's bumps catch the sun
+as bump mapping has them. Each step up reads one more image for every
+pixel of ground, and a program has nothing of the steps above its own.
+
 ## Patches and Crags
 
 A terrain's **Patches** (0 to 2) makes the ground's colour patchy: lighter

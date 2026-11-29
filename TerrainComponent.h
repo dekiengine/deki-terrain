@@ -17,6 +17,16 @@ namespace DekiTerrain
 
 DEKI_CATEGORY("3D")
 DEKI_DISPLAY_NAME("Terrain")
+/// How much of the ground's fine detail the terrain's shader draws. Each
+/// step up is one more read of an image for every pixel of ground; the
+/// program made for a step has nothing of the steps above it.
+enum class TerrainDetail : uint8_t
+{
+    Low = 0,     // the ground map alone: colour and light, no grain. The cheapest
+    Medium = 1,  // and the layers' grain: the photos' fine detail
+    High = 2,    // and the grain's relief: its bumps catch the strongest light
+};
+
 DEKI_DESCRIPTION("Draws ground made in the editor: its heights, holes and painted layers, baked so nothing is made "
                  "when the scene starts. The Mesh on the same object draws it, with the Mesh's Shader.")
 class DEKI_TERRAIN_API TerrainComponent : public Deki3D::MeshSourceComponent
@@ -32,6 +42,14 @@ public:
     DEKI_SLIDER(0.5, 16.0)
     DEKI_EXPORT
     float pixelError = 3.0f;
+
+    DEKI_TOOLTIP("How much fine detail the ground is drawn with, where the Mesh's Shader is the terrain's. Low: its "
+                 "colour and light alone, the cheapest. Medium: the layers' grain as well, the photos' fine detail. "
+                 "High: the grain's relief too, so its bumps catch the sun, as bump mapping does. Each step is one "
+                 "more image read for every pixel of ground: on a small handheld's GPU about a twentieth of a "
+                 "frame each with the ground over half the screen.")
+    DEKI_EXPORT
+    TerrainDetail detail = TerrainDetail::Medium;
 
     DEKI_GROUP("Shader")
     DEKI_TOOLTIP("A texture of your own for the Mesh's shader, as uTexture3. The terrain gives it uTexture1, the "

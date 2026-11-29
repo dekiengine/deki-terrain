@@ -6,6 +6,14 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- **Detail, on the Terrain**: how much of the ground's fine detail its
+  shader draws. Low: the ground map's colour and light alone. Medium (as
+  it was, and the default): the layers' grain too. High: the grain's
+  relief as well, its height here against a step towards the strongest
+  light, so the ground's bumps catch the sun as bump mapping has them,
+  for one more read of the grain. Each step is in the program only when
+  chosen (deki-3d's `uVariant`). High costs the RG40XX H about 0.8 M GPU
+  cycles a frame with the ground over half the screen.
 - **Ground that is not one colour, and rock that looks like rock**: the
   ground map has patches, lighter and darker tens of metres across and
   drier or lusher in wider ones, as a meadow or a beach has; and steep

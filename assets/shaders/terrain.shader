@@ -24,6 +24,9 @@
 //
 // This one reads:
 //
+//   uVariant   the Terrain's Detail, written into the program: 0 the ground
+//              map alone, 1 with the layers' grain, 2 with the grain's
+//              relief as well
 //   uParams.x  how many units one photo spans on the ground (0: 6)
 //   uParams.y  the layers laid from the side where the ground is steep, so a
 //              cliff is not stretched: 1 the first, 2 the second, 4 the
@@ -39,6 +42,8 @@
 static const float kMapSide = 1024.0;   // TerrainTextures.h's kGroundMapSide
 static const float kShadeRange = 1.25;  // kGroundShadeRange
 static const float kSharper = -0.8;     // mip levels finer the grain is read, for ground seen at a shallow angle
+static const float kBumpReach = 0.05;   // how far towards the light the grain is read again for its relief, in metres
+static const float kBump = 1.4;         // how much the grain's relief turns the strongest light
 static const float kWetAbove = 0.22;    // how far above the scene's water the ground is wet, in metres
 
 // The light on ground facing `n`. Vertex lit, the shading model's light from
@@ -47,7 +52,7 @@ static const float kWetAbove = 0.22;    // how far above the scene's water the g
 // as the finest ground would, whatever level of detail draws it, and the
 // GPU works out one light a pixel rather than every one. Lit any other way,
 // the shading model's light as it is.
-float3 GroundLight(Fragment f, float3 n)
+float3 GroundLight(Fragment f, float3 n, float relief)
 {
     float3 light = f.light;
     if (uShading != 1 || uHasNormals == 0)
@@ -59,7 +64,9 @@ float3 GroundLight(Fragment f, float3 n)
     if (uLightCount > 0 && uLightPosition[0].w < 0.5)
     {
         const float3 toward = -uLightDirection[0].xyz;
-        const float change = max(dot(n, toward), 0.0) - max(dot(f.normal, toward), 0.0);
+        // The grain's relief with it: where the ground's fine detail rises
+        // away from the light it is darker, where it faces it lighter.
+        const float change = max(dot(n, toward), 0.0) - max(dot(f.normal, toward), 0.0) + relief;
         // In its shadow, if it casts one, as much as reaches here, from the
         // shading model rather than a shadow read of its own (the clouds'
         // shade in); without a shadow, under the clouds' shade.
@@ -98,9 +105,14 @@ float4 Shade(Fragment f)
     // Each base layer's grain, by how much of it lies here; half way where
     // the terrain bakes none.
     float grain = 0.5;
+    // The grain's relief: its height here against its height a step towards
+    // the strongest light, as a bump would catch it (the grain is the
+    // photo's brightness, which stands in for height). One more read of
+    // the grain, where a normal of its own would be an image more a layer.
+    float relief = 0.0;
     const float span = uParams.x > 0.0 ? uParams.x : 6.0;
     const float3 world = f.position;
-    if ((uTextures & 64) != 0 && (uTextures & 2) != 0)
+    if (uVariant != 0 && (uTextures & 64) != 0 && (uTextures & 2) != 0)
     {
         // Past four layers: the one the bake picked here, from the array.
         // One read, not the two strongest blended: two keep the Mali-G31
@@ -121,11 +133,23 @@ float4 Shade(Fragment f)
         // A finer level than the GPU would pick: seen at a shallow angle it
         // picks by the longer way across a pixel, and the grain blurs away.
         grain = uTextureArray.SampleBias(uTextureArraySampler, float3(p, layer), kSharper).a;
+        if (uVariant == 2)
+        {
+            const float2 aside = -uLightDirection[0].xz * (kBumpReach / span);
+            relief =
+                (grain - uTextureArray.SampleBias(uTextureArraySampler, float3(p + aside, layer), kSharper).a) * kBump;
+        }
     }
-    else if ((uTextures & 2) != 0)
+    else if (uVariant != 0 && (uTextures & 2) != 0)
     {
         const float4 share = saturate(float4(1.0 - colour.a - lies.b - lies.a, colour.a, lies.b, lies.a));
         float4 layers = uTexture2.SampleBias(uTexture2Sampler, world.xz / span, kSharper);
+        if (uVariant == 2)
+        {
+            const float2 aside = -uLightDirection[0].xz * (kBumpReach / span);
+            relief = dot(share, layers - uTexture2.SampleBias(uTexture2Sampler, world.xz / span + aside, kSharper)) *
+                     kBump;
+        }
         const float sideMask = uParams.y;
         if (sideMask > 0.5)
         {
@@ -152,5 +176,5 @@ float4 Shade(Fragment f)
     const float dry = saturate((f.position.y - uWaterLevel) / kWetAbove);
     const float wet = 1.0 - dry;
     const float3 albedo = SnowOn(colour.rgb * (kShadeRange * 2.0 * grain), SnowLevel(n) * dry, grain);
-    return float4(albedo * GroundLight(f, n) * (1.0 - 0.32 * wet), 1.0);
+    return float4(albedo * GroundLight(f, n, relief) * (1.0 - 0.32 * wet), 1.0);
 }

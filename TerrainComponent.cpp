@@ -222,6 +222,8 @@ void TerrainComponent::RefreshTextures()
 {
     DEKI_PROFILE_SCOPE_C("rendering", "Terrain textures");
     Deki3D::Material3D& ground = m_Materials[0];
+    // terrain.shader's uVariant: how much detail its program has.
+    ground.shaderVariant = static_cast<uint8_t>(detail);
     for (const Deki3D::Texture3D*& texture : ground.shaderTextures)
     {
         texture = nullptr;
