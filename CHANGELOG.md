@@ -42,8 +42,8 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 - **Water has a shore**: over the scene's Terrain a Water knows how deep it
   is. The ground shows through the shallows (**Clear Depth**: how deep the
   eye sees), the water goes from clear and pale to its own colour in the
-  deep, and foam laps along the waterline. It is laid over the ground, so it
-  belongs after the Terrain in the hierarchy.
+  deep, and foam laps along the waterline. It is laid over the ground, which
+  deki-3d draws first wherever the two are in the hierarchy.
 - The water's mirror is steadier and stronger: ripples draw the image out
   towards the eye rather than scattering it, it holds to the screen's sides,
   and at a grazing angle nearly all of the water is mirror.

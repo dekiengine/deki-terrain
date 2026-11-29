@@ -25,15 +25,15 @@ namespace DekiTerrain
 /// down, ripples with the time and glints towards the sun. Over the scene's
 /// Terrain it knows how deep it is: clear in the shallows, where the ground
 /// shows through, its own colour in the deep, and foam where it laps the
-/// shore. It is laid over the ground, so it belongs after the Terrain in the
-/// hierarchy. It takes the scene's light, shadows, cloud shade and haze as
+/// shore. It is laid over the ground, which deki-3d draws first wherever the
+/// two are in the hierarchy. It takes the scene's light, shadows, cloud shade and haze as
 /// any lit mesh does. A board drawing in software draws it as a flat sheet
 /// of its colour.
 DEKI_CATEGORY("3D")
 DEKI_DISPLAY_NAME("Water")
 DEKI_DESCRIPTION("A level sheet of water that mirrors the scene and ripples, clear in the shallows with foam "
                  "along the shore: a lake, a pond, the sea. Put it on an object with a Mesh, at the height of "
-                 "the water, after the Terrain in the hierarchy.")
+                 "the water.")
 class DEKI_TERRAIN_API WaterComponent : public Deki3D::MeshSourceComponent
 {
 public:

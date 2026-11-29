@@ -209,9 +209,8 @@ cut from the ground, keeping its shape at the coarsest level.
 
 ## Water
 
-Add an object with a **Mesh** and a **Water** at the height of the water,
-after the Terrain in the hierarchy: a level sheet, Size across, centred on
-the object. Where the ground dips below
+Add an object with a **Mesh** and a **Water** at the height of the water: a
+level sheet, Size across, centred on the object. Where the ground dips below
 it the ground makes its shore, so a terrain with a basin has a lake, and one
 whose rules lay sand below a Shore Line has a beach round it.
 
@@ -228,9 +227,9 @@ Over the scene's Terrain it knows how deep it is, from an image it makes of
 the ground under it (a texel a cell of the ground, made again when either
 moves or the terrain changes). In the shallows it is clear and pale, and the
 ground shows through; in the deep it is its own colour; and where it laps
-the shore a line of foam comes and goes. It is laid over the ground, which
-is why it comes after the Terrain: what is behind a laid-over material must
-be drawn first. With no Terrain in the scene it is deep everywhere.
+the shore a line of foam comes and goes. It is laid over the ground: deki-3d
+draws it after the solid meshes, wherever it is in the hierarchy. With no
+Terrain in the scene it is deep everywhere.
 
 It mirrors the scene, more at a grazing angle: the hills, trees and clouds
 round it, and glints towards the strongest directional light. Nothing is
