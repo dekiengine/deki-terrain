@@ -97,6 +97,61 @@ TEST(TerrainGenerator, ResolutionIsOneMoreThanAPowerOfTwo)
     EXPECT_EQ(DekiTerrain::ChunkedResolution(100000), kMaxResolution);
 }
 
+TEST(TerrainGenerator, PackedPiecesOwnTheirCorners)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    TerrainMesh grid;
+    TerrainMesh packed;
+    ASSERT_TRUE(BuildTerrainMesh(heights, grid));
+    ASSERT_TRUE(BuildTerrainMesh(heights, packed));
+    ASSERT_TRUE(DekiTerrain::PackTerrainMesh(packed));
+    ASSERT_EQ(packed.IndexCount(), grid.IndexCount());
+    // The same triangles, corner for corner.
+    for (uint32_t i = 0; i < grid.IndexCount(); ++i)
+    {
+        ASSERT_LT(packed.indices[i], packed.VertexCount());
+        const Deki3D::VertexPNTC& was = grid.vertices[grid.indices[i]];
+        const Deki3D::VertexPNTC& is = packed.vertices[packed.indices[i]];
+        ASSERT_EQ(was.position.x, is.position.x);
+        ASSERT_EQ(was.position.y, is.position.y);
+        ASSERT_EQ(was.position.z, is.position.z);
+        ASSERT_EQ(was.color, is.color);
+    }
+    // A piece's corners are its own, one run after the last piece's, and a
+    // coarser level names no corner past a finer one's.
+    uint32_t next = 0;
+    for (uint32_t c = 0; c < packed.ChunkCount(); ++c)
+    {
+        const DekiTerrain::TerrainChunk& chunk = packed.chunks[c];
+        uint32_t highestBefore = 0;
+        for (int level = packed.levels - 1; level >= 0; --level)
+        {
+            uint32_t lowest = 0xFFFFFFFFu;
+            uint32_t highest = 0;
+            for (uint32_t i = 0; i < chunk.indexCount[level]; ++i)
+            {
+                const uint32_t index = packed.indices[chunk.firstIndex[level] + i];
+                lowest = std::min(lowest, index);
+                highest = std::max(highest, index);
+            }
+            ASSERT_GE(lowest, next);
+            ASSERT_GE(highest, highestBefore);
+            highestBefore = highest;
+        }
+        // The coarsest level: two triangles and their skirts, a few corners.
+        uint32_t coarsest = 0;
+        for (uint32_t i = 0; i < chunk.indexCount[packed.levels - 1]; ++i)
+        {
+            coarsest = std::max(coarsest, packed.indices[chunk.firstIndex[packed.levels - 1] + i] - next);
+        }
+        EXPECT_LT(coarsest, 16u);
+        next = highestBefore + 1;
+    }
+    EXPECT_EQ(next, packed.VertexCount());
+}
+
 TEST(TerrainGenerator, MeshIsWellFormed)
 {
     const TerrainSpec spec = Small();

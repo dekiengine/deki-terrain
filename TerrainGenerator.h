@@ -63,7 +63,7 @@ struct TerrainHeights
 
 /// The most a terrain is cut into on a side, and the most levels of detail a
 /// piece of it has.
-constexpr int32_t kMaxChunksAcross = 8;
+constexpr int32_t kMaxChunksAcross = 16;
 constexpr int32_t kMaxLevels = 8;
 
 /// One piece of the ground, square, drawn at its own level of detail. Level 0
@@ -92,6 +92,7 @@ struct TerrainChunk
 struct TerrainMesh
 {
     // The grid's corners, row by row, `resolution` to a side; then the skirts'.
+    // After PackTerrainMesh, piece by piece instead.
     Deki::Buffer<Deki3D::VertexPNTC> vertices;
     // Every piece at every level, where its TerrainChunk says.
     Deki::Buffer<uint32_t> indices;
@@ -130,6 +131,16 @@ DEKI_TERRAIN_API bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& o
 /// way into a cave. A coarser level keeps a hole's shape: where one of its
 /// cells holds part of a hole, it is drawn with the finest cells there.
 DEKI_TERRAIN_API bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uint8_t* holes = nullptr);
+
+/// Gives each piece of `mesh` corners of its own, side by side in the
+/// vertices, a coarser level's before a finer one's: a GPU works on every
+/// vertex between the lowest and the highest a draw names, so a piece drawn
+/// from the grid row by row costs rows of the whole ground, and a far piece
+/// as much as a near one. Corners on a line between pieces are stored once a
+/// piece. The vertices are no longer the grid row by row after it: for a
+/// ground that is only drawn, as a baked one is. False when there is no
+/// memory for it; the mesh is then as it was.
+DEKI_TERRAIN_API bool PackTerrainMesh(TerrainMesh& mesh);
 
 /// `heights` from samples, `resolution` to a side, 0 to 65535 for 0 to
 /// `height`, across `size`. False when there is no memory for them.

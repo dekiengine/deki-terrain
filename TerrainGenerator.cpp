@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace DekiTerrain
 {
@@ -932,6 +933,67 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
     }
     out.boundsMin = Vector3(low.x, low.y - skirtDepth, low.z);
     out.boundsMax = high;
+    return true;
+}
+
+bool PackTerrainMesh(TerrainMesh& mesh)
+{
+    // A corner's place in the piece being packed, or kNone.
+    constexpr uint32_t kNone = 0xFFFFFFFFu;
+    Deki::Buffer<uint32_t> placeOf;
+    Deki::Buffer<uint32_t> seenIn;
+    if (!placeOf.Allocate(mesh.VertexCount(), Deki::Memory::External) ||
+        !seenIn.Allocate(mesh.VertexCount(), Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("Terrain: no memory to pack a ground of %u corners", mesh.VertexCount());
+        return false;
+    }
+    for (uint32_t i = 0; i < mesh.VertexCount(); ++i)
+    {
+        seenIn[i] = kNone;
+    }
+    // Two passes over the same walk: the first counts, the second copies.
+    Deki::Buffer<Deki3D::VertexPNTC> packed;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        uint32_t next = 0;
+        for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
+        {
+            const TerrainChunk& chunk = mesh.chunks[c];
+            // The piece's own number in each pass, so a corner seen in the
+            // first is new again in the second.
+            const uint32_t mark = c * 2 + static_cast<uint32_t>(pass);
+            for (int level = mesh.levels - 1; level >= 0; --level)
+            {
+                uint32_t* index = mesh.indices.Data() + chunk.firstIndex[level];
+                for (uint32_t i = 0; i < chunk.indexCount[level]; ++i)
+                {
+                    // Each index is read once and then written: no two
+                    // pieces or levels share a run of them.
+                    const uint32_t corner = index[i];
+                    if (seenIn[corner] != mark)
+                    {
+                        seenIn[corner] = mark;
+                        placeOf[corner] = next++;
+                        if (pass == 1)
+                        {
+                            packed[placeOf[corner]] = mesh.vertices[corner];
+                        }
+                    }
+                    if (pass == 1)
+                    {
+                        index[i] = placeOf[corner];
+                    }
+                }
+            }
+        }
+        if (pass == 0 && !packed.Allocate(next, Deki::Memory::External))
+        {
+            DEKI_LOG_ERROR("Terrain: no memory to pack a ground of %u corners", next);
+            return false;
+        }
+    }
+    mesh.vertices = std::move(packed);
     return true;
 }
 

@@ -382,6 +382,11 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
             }
         }
     }
+    // Drawn from here on: each piece its own corners.
+    if (!PackTerrainMesh(mesh))
+    {
+        return false;
+    }
     out.Adopt(std::move(mesh), std::move(heights), source.height, layers, std::move(map), std::move(grain));
     if (source.bakeGrain && many)
     {
