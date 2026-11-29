@@ -209,18 +209,28 @@ cut from the ground, keeping its shape at the coarsest level.
 
 ## Water
 
-Add an object with a **Mesh** and a **Water** at the height of the water: a
-level sheet, Size across, centred on the object. Where the ground dips below
+Add an object with a **Mesh** and a **Water** at the height of the water,
+after the Terrain in the hierarchy: a level sheet, Size across, centred on
+the object. Where the ground dips below
 it the ground makes its shore, so a terrain with a basin has a lake, and one
 whose rules lay sand below a Shore Line has a beach round it.
 
 | Setting | What it does |
 |---|---|
 | Size | How wide the sheet is, in metres. |
-| Color | The water's own colour, seen looking down into it. |
+| Color | The water's own colour in the deep, seen looking down into it. |
+| Clear Depth | How deep the eye sees into it, in metres: the ground shows through water shallower than this. Small for murky water, large for a clear lake. |
 | Ripples | How rough the surface is: 0 a still mirror, 1 a breeze's ripples. |
 | Ripple Size | How long a ripple is, in metres. |
 | Mirror Distance | How far away what it mirrors is taken to be, in metres. 0: the sky's colour alone. |
+
+Over the scene's Terrain it knows how deep it is, from an image it makes of
+the ground under it (a texel a cell of the ground, made again when either
+moves or the terrain changes). In the shallows it is clear and pale, and the
+ground shows through; in the deep it is its own colour; and where it laps
+the shore a line of foam comes and goes. It is laid over the ground, which
+is why it comes after the Terrain: what is behind a laid-over material must
+be drawn first. With no Terrain in the scene it is deep everywhere.
 
 It mirrors the scene, more at a grazing angle: the hills, trees and clouds
 round it, and glints towards the strongest directional light. Nothing is

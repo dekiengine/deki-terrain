@@ -22,12 +22,18 @@ namespace DekiTerrain
 ///
 /// Its shader mirrors the scene more the lower the eye looks across it (the
 /// frame before, so nothing is drawn twice), shows its own colour looking
-/// down, ripples with the time and glints towards the sun. It takes the scene's light, shadows, cloud shade and haze as
-/// any lit mesh does. A board drawing in software draws it as a flat sheet of its colour.
+/// down, ripples with the time and glints towards the sun. Over the scene's
+/// Terrain it knows how deep it is: clear in the shallows, where the ground
+/// shows through, its own colour in the deep, and foam where it laps the
+/// shore. It is laid over the ground, so it belongs after the Terrain in the
+/// hierarchy. It takes the scene's light, shadows, cloud shade and haze as
+/// any lit mesh does. A board drawing in software draws it as a flat sheet
+/// of its colour.
 DEKI_CATEGORY("3D")
 DEKI_DISPLAY_NAME("Water")
-DEKI_DESCRIPTION("A level sheet of water that mirrors the sky and ripples: a lake, a pond, the sea. Put it on an "
-                 "object with a Mesh, at the height of the water.")
+DEKI_DESCRIPTION("A level sheet of water that mirrors the scene and ripples, clear in the shallows with foam "
+                 "along the shore: a lake, a pond, the sea. Put it on an object with a Mesh, at the height of "
+                 "the water, after the Terrain in the hierarchy.")
 class DEKI_TERRAIN_API WaterComponent : public Deki3D::MeshSourceComponent
 {
 public:
@@ -40,9 +46,17 @@ public:
     DEKI_EXPORT
     float size = 500.0f;
 
-    DEKI_TOOLTIP("The water's own colour, seen looking down into it.")
+    DEKI_TOOLTIP("The water's own colour in the deep, seen looking down into it. Over the shallows it is paler "
+                 "and clear.")
     DEKI_EXPORT
     Deki::Color color = Deki::Color(22, 62, 92);
+
+    DEKI_TOOLTIP("How deep the eye sees into it, in metres: the ground shows through water shallower than "
+                 "this, as on a beach. Small for murky water, large for a clear lake.")
+    DEKI_UNIT(Distance)
+    DEKI_RANGE(0.05f, 16)
+    DEKI_EXPORT
+    float clearDepth = 1.5f;
 
     DEKI_TOOLTIP("How rough the surface is: 0 a still mirror, 1 a breeze's ripples.")
     DEKI_SLIDER(0, 1)
@@ -73,6 +87,9 @@ private:
     /// Makes the sheet `across` metres wide: a grid, so the light and the
     /// haze worked out at its corners follow it into the distance.
     bool Build(float across);
+    /// Makes the image of how deep the water is over the scene's Terrain
+    /// again when either has changed; none where there is no Terrain.
+    void RefreshDepth();
 
     Deki3D::Mesh3D m_Mesh;
     Deki3D::Submesh3D m_Part;
@@ -80,6 +97,10 @@ private:
     Deki::Buffer<Deki3D::VertexPNTC> m_Vertices;
     Deki::Buffer<uint16_t> m_Indices;
     float m_Built = 0.0f;
+    // How deep the water is across the sheet (water.shader's uTexture1).
+    Deki3D::Texture3D m_Depth;
+    Deki::Buffer<uint8_t> m_DepthPixels;
+    uint64_t m_DepthOf = 0;  // what it was made from; 0 for nothing
 };
 
 }  // namespace DekiTerrain
