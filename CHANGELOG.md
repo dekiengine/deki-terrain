@@ -44,6 +44,14 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   eye sees), the water goes from clear and pale to its own colour in the
   deep, and foam laps along the waterline. It is laid over the ground, which
   deki-3d draws first wherever the two are in the hierarchy.
+- **Ripples that do not repeat, for less**: the water's ripples are an image
+  it makes once, read at two sizes, one turned and bent by the other, in
+  place of a dozen sines a pixel. No row of them repeats, a breeze ruffles
+  the lake in patches, and far ripples even out by themselves.
+- **Water costs the GPU only where there is water**: the sheet has no
+  triangles over ground that stands above it, and is solid in the deep, so
+  the bed under it is not drawn; only near the shore is it laid over the
+  ground. About 1.6 M GPU cycles a frame for the lake on the RG40XX H.
 - The water's mirror is steadier and stronger: ripples draw the image out
   towards the eye rather than scattering it, it holds to the screen's sides,
   and at a grazing angle nearly all of the water is mirror.

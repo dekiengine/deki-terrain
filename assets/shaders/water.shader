@@ -15,6 +15,9 @@
 //              shore and where the ground stands above it. Not given
 //              (uTextures bit 0) where there is no ground under it: deep
 //              everywhere.
+//   uTexture2  the ripples, an image that repeats: which way the surface
+//              tilts (rg, half for level), what breaks the foam up along
+//              the shore (b) and where a breeze ruffles it (a)
 //
 // It mirrors the frame before this one (uLastFrame), looked up where the
 // mirrored line of sight leads, so hills, trees and clouds show in it
@@ -28,7 +31,9 @@
 
 float4 Shade(Fragment f)
 {
-    const float3 toEye = normalize(uEye - f.position);
+    const float3 eyeward = uEye - f.position;
+    const float distance = length(eyeward);
+    const float3 toEye = eyeward / distance;
     // How deep the water is here.
     float depth = 16.0;
     if ((uTextures & 1) != 0)
@@ -36,15 +41,21 @@ float4 Shade(Fragment f)
         const float root = uTexture1.Sample(uTexture1Sampler, f.uv).a;
         depth = root * root * 16.0;
     }
-    // Ripples: two sets of waves crossing, each moving its own way. Only the
-    // surface's tilt, which is all a mirror shows.
-    const float2 p = f.position.xz * (6.2831853 / max(uParams.y, 0.1));
+    // Ripples: the image of them read twice, at two sizes neither a whole
+    // multiple of the other, the second turned a quarter round and bent by
+    // the first, each drifting its own way, so no row of them repeats. Far
+    // away, where a pixel holds many, its coarser copies even them out.
+    // Only the surface's tilt, which is all a mirror shows.
+    const float2 q = f.position.xz / max(uParams.y, 0.1);
     const float t = uTime;
-    const float2 tilt = float2(sin(p.x + p.y * 0.6 + t * 1.3) + sin(p.x * 2.3 - p.y * 1.1 - t * 1.9) * 0.5,
-                               sin(p.y * 1.2 - p.x * 0.5 + t * 1.1) + sin(p.y * 2.7 + p.x * 0.9 + t * 2.3) * 0.5);
-    // Calmer far away, where a pixel holds many ripples.
-    const float distance = length(uEye - f.position);
-    const float rough = uParams.x * 0.11 / (1.0 + distance * 0.05);
+    const float4 first = uTexture2.Sample(uTexture2Sampler, q * 0.21 + t * float2(0.031, 0.017));
+    const float4 second = uTexture2.Sample(uTexture2Sampler, float2(q.y, -q.x) * 0.127 + t * float2(-0.019, 0.027) +
+                                                             first.rg * 0.08);
+    const float2 tilt = (first.rg + second.rg - 1.0) * 2.4;
+    // In patches, as a breeze ruffles some of a lake and leaves the rest;
+    // and calmer far away.
+    const float ruffled = 0.35 + 0.65 * second.a;
+    const float rough = uParams.x * 0.11 * ruffled / (1.0 + distance * 0.05);
     const float3 n = normalize(float3(tilt.x * rough, 1.0, tilt.y * rough));
 
     // How much it mirrors: nearly all at a grazing angle (Fresnel), by the
@@ -66,8 +77,9 @@ float4 Shade(Fragment f)
         // ripple bends that line much less across than up and down, which
         // is why a mirror image in water is drawn out towards the eye; and
         // never below the water, where a ripple's tilt can send it.
-        const float3 calm = reflect(-toEye, normalize(float3(n.x * 0.25, 1.0, n.z * 0.25)));
-        const float3 up = float3(calm.x, max(lerp(calm.y, mirrored.y, 0.35), 0.02), calm.z);
+        const float3 level = float3(-toEye.x, toEye.y, -toEye.z);
+        const float3 up = float3(lerp(level.x, mirrored.x, 0.25), max(lerp(level.y, mirrored.y, 0.5), 0.02),
+                                 lerp(level.z, mirrored.z, 0.25));
         // Where that was in the frame before (as LastFrameAt finds it), but
         // held on the screen from side to side: a mirror image runs off the
         // top of the screen, where the sky's colour takes over, and at the
@@ -90,28 +102,35 @@ float4 Shade(Fragment f)
     const float3 body = lerp(pale, uColor.rgb, saturate(depth / (clear * 2.5))) * f.light;
     const float bed = (1.0 - mirror) * (1.0 - thick);
 
-    // The sun's glint where the ripples turn its light to the eye.
+    // The sun's glint where the ripples turn its light to the eye: only
+    // where the mirrored line of sight is near the sun's.
     float3 glint = float3(0.0, 0.0, 0.0);
     if (uLightCount > 0 && uLightPosition[0].w < 0.5)
     {
-        const float3 toSun = -uLightDirection[0].xyz;
-        const float turned = saturate(dot(mirrored, toSun));
-        const float turned4 = turned * turned * turned * turned;
-        const float turned32 = turned4 * turned4 * turned4 * turned4 * turned4 * turned4 * turned4 * turned4;
-        const float map = uLightCone[0].z;
-        const float reach = map > 1.5 ? f.shadow.y : (map > 0.5 ? f.shadow.x : f.clouds);
-        glint = uLightColor[0].rgb * (turned32 * turned32 * reach * 1.5 * saturate(depth * 2.0));
+        const float turned = dot(mirrored, -uLightDirection[0].xyz);
+        if (turned > 0.9)
+        {
+            const float turned4 = turned * turned * turned * turned;
+            const float turned32 = turned4 * turned4 * turned4 * turned4 * turned4 * turned4 * turned4 * turned4;
+            const float map = uLightCone[0].z;
+            const float reach = map > 1.5 ? f.shadow.y : (map > 0.5 ? f.shadow.x : f.clouds);
+            glint = uLightColor[0].rgb * (turned32 * turned32 * reach * 1.5 * saturate(depth * 2.0));
+        }
     }
 
     // Foam where it laps the shore: a band at the waterline that comes and
     // goes, broken along its length, and a fainter line of the last wave
-    // running in behind it.
-    const float along = sin(p.x * 0.9 + p.y * 1.3) + sin(p.x * 2.1 - p.y * 1.7 + t * 0.6);
-    const float lap = 0.5 + 0.5 * sin(t * 0.9 + along * 0.8);
-    const float band = 0.10 + 0.22 * lap;
-    const float edge = saturate(1.0 - depth / band);
-    const float wave = saturate(sin(depth * 14.0 + t * 1.6 + along) * 2.0 - 1.2) * saturate(1.0 - depth / 0.9);
-    const float foam = saturate(edge * (0.75 + 0.25 * along) + wave * 0.45) * saturate(depth * 40.0);
+    // running in behind it. Only in the shallows.
+    float foam = 0.0;
+    if (depth < 0.9)
+    {
+        const float along = first.b * 4.0 - 2.0;
+        const float lap = 0.5 + 0.5 * sin(t * 0.9 + along * 0.8);
+        const float band = 0.10 + 0.22 * lap;
+        const float edge = saturate(1.0 - depth / band);
+        const float wave = saturate(sin(depth * 14.0 + t * 1.6 + along) * 2.0 - 1.2) * (1.0 - depth / 0.9);
+        foam = saturate(edge * (0.75 + 0.25 * along) + wave * 0.45) * saturate(depth * 40.0);
+    }
 
     // What shows of the water itself, and its colour there: the rest is the
     // bed, already drawn.
