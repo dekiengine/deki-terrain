@@ -17,8 +17,6 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   from one grid, each piece cost rows of the whole ground. A 513 ground
   2 km across went from 6 frames a second with GPU faults to 60 on the
   RG40XX H. Baked terrains are made again (format 5).
-- A ground of 513 corners a side is cut into 16 pieces a side, not 8, so
-  more of it is left out or drawn coarsely.
 - **Sharper ground at a shallow angle**: `terrain.shader` reads the grain
   most of a mip level finer, so it no longer blurs away towards the middle
   distance on a GPU without anisotropic filtering. No cost measured on the

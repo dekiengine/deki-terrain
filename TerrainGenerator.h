@@ -63,7 +63,7 @@ struct TerrainHeights
 
 /// The most a terrain is cut into on a side, and the most levels of detail a
 /// piece of it has.
-constexpr int32_t kMaxChunksAcross = 16;
+constexpr int32_t kMaxChunksAcross = 8;
 constexpr int32_t kMaxLevels = 8;
 
 /// One piece of the ground, square, drawn at its own level of detail. Level 0
