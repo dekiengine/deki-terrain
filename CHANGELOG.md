@@ -7,10 +7,11 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 
 ### Changed
 - **No skirts under the ground**: pieces no longer hang a wall below their
-  edges to hide cracks. Along a line between two pieces every level keeps
-  every corner, so they meet exactly at any pair of levels. The ground's
-  underside is clean and its bounds are the ground's own. A far piece costs
-  more triangles than before (a fan round its edge).
+  edges to hide cracks. A line between two pieces is drawn from the same
+  corners at every level, one in four (`kEdgeStep`), so the pieces meet
+  exactly at any pair of levels. The ground's underside is clean and its
+  bounds are the ground's own. A piece with a hole keeps every corner of
+  its sides.
 - **Large grounds draw fast on a small GPU**: a baked terrain's pieces each
   own their corners, a coarser level's first (`PackTerrainMesh`). A GPU
   works on every vertex between the lowest and highest a draw names; drawn

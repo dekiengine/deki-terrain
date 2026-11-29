@@ -66,6 +66,10 @@ struct TerrainHeights
 constexpr int32_t kMaxChunksAcross = 8;
 constexpr int32_t kMaxLevels = 8;
 
+/// Along a line between two pieces the ground keeps one corner in this many,
+/// at every level; between them the line is straight.
+constexpr int32_t kEdgeStep = 4;
+
 /// One piece of the ground, square, drawn at its own level of detail. Level 0
 /// is every corner; each level after it every other corner of the one before.
 struct TerrainChunk
@@ -85,9 +89,10 @@ struct TerrainChunk
 /// A made piece of ground. Owns its buffers.
 ///
 /// Corners are shared by every level: a coarser level uses fewer of them.
-/// Along a line between two pieces every level keeps every corner, so the
-/// pieces meet corner for corner whatever level each is drawn at and no
-/// crack opens; a coarser level's cells there fan out to them.
+/// A line between two pieces is drawn from the same corners at every level,
+/// one in kEdgeStep (every one beside a piece with a hole), so the pieces meet corner for
+/// corner whatever level each is drawn at and no crack opens. A coarser
+/// level's cells there fan out to them; a finer level's are drawn in strips.
 struct TerrainMesh
 {
     // The grid's corners, row by row, `resolution` to a side.

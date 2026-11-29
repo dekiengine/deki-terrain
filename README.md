@@ -149,11 +149,14 @@ another range of it: nothing is made or sent to the GPU as the camera moves.
   mesh is made. As each view is drawn, a piece takes the coarsest level whose
   error covers no more than **Pixel Error** pixels on the screen at its
   distance. Smaller screens and farther ground take coarser levels.
-- **No cracks.** Along a line between two pieces every level keeps every
-  corner, and a coarser level's cells there fan out to them. So two pieces
-  meet corner for corner whatever level each is drawn at, with nothing
-  hanging below the ground to hide a gap. A far piece is at least a fan
-  round its edge: four triangles a cell of its side, not two in all.
+- **No cracks.** A line between two pieces is drawn from the same corners at
+  every level: one corner in four, the line straight between them. A coarser
+  level's cells fan out to those corners and a finer level's are drawn in
+  strips along the line, so two pieces meet corner for corner whatever level
+  each is drawn at, with nothing hanging below the ground to hide a gap. A
+  piece with a hole keeps every corner of its sides. Along those lines the
+  drawn ground can differ from `HeightAt` by what a straight line over four
+  cells hides.
 - **Nothing off the screen.** A piece wholly outside the view is not drawn,
   and for a shadow map one outside the light's view; a shadow's detail follows
   the camera's.

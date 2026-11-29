@@ -493,78 +493,286 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
         const int in = holesIn(x, z, s);
         return in > 0 && in < s * s;
     };
-    // Which sides of a whole cell take every corner along them: 1 the left
-    // (-x), 2 the far (+z), 4 the right (+x), 8 the near (-z). A side on a
-    // line between two pieces does, so the pieces meet corner for corner
-    // whatever level each is drawn at; and a side that meets a split cell in
-    // the same piece. Without them a crack opens along the side.
-    const auto splitSides = [&](int x, int z, int s)
+    // Along a line between two pieces the ground keeps one corner in
+    // kEdgeStep, whatever level either piece is drawn at: both draw the line
+    // from the same corners, so no crack opens, and a far piece is not a fan
+    // round every corner of its edge. A piece with a hole keeps every corner
+    // of its sides, as a level of it may draw any cell at its finest.
+    const int edgeStep = std::min(kEdgeStep, chunkCells);
+    const auto sharedLine = [&](int line) { return line > 0 && line < cellsAcross && line % chunkCells == 0; };
+    // Whether the line keeps every corner where `t` is along it: one of the
+    // two pieces beside it there has a hole. `upright` for a line of one x,
+    // along z.
+    const auto fineStretch = [&](bool upright, int line, int t)
     {
-        if (s < 2)
+        if (!holes)
         {
-            return 0;
+            return false;
         }
-        const int px = x / chunkCells * chunkCells;
-        const int pz = z / chunkCells * chunkCells;
-        int sides = 0;
-        sides |= x == px ? (x > 0 ? 1 : 0) : (split(x - s, z, s) ? 1 : 0);
-        sides |= z + s == pz + chunkCells ? (z + s < cellsAcross ? 2 : 0) : (split(x, z + s, s) ? 2 : 0);
-        sides |= x + s == px + chunkCells ? (x + s < cellsAcross ? 4 : 0) : (split(x + s, z, s) ? 4 : 0);
-        sides |= z == pz ? (z > 0 ? 8 : 0) : (split(x, z - s, s) ? 8 : 0);
-        return sides;
+        const int from = std::min(t / chunkCells, across - 1) * chunkCells;
+        const int lo = std::max(0, line - chunkCells);
+        const int hi = std::min(cellsAcross, line + chunkCells);
+        return (upright ? holesInRect(lo, from, hi - lo, chunkCells) : holesInRect(from, lo, chunkCells, hi - lo)) > 0;
     };
-    // The cells a coarse cell of `s` is drawn as: itself (as a fan from its
-    // middle when a side takes every corner along it), none, or the finest
-    // cells round a hole.
-    const auto cellsOf = [&](int x, int z, int s, auto&& quad, auto&& fan)
+    // The corners strictly between (ax, az) and (bx, bz), a side of a cell of
+    // `s` or a run of them in the piece at (px, pz), that both sides of it
+    // are drawn from. On a line between pieces: the ones the line keeps.
+    // Inside a piece: the cells' own, and every corner where a cell beside it
+    // is split.
+    const auto between = [&](int ax, int az, int bx, int bz, int s, int px, int pz, auto&& emit)
     {
-        const int in = holesIn(x, z, s);
-        if (in == 0)
+        const int dx = (bx > ax) - (bx < ax);
+        const int dz = (bz > az) - (bz < az);
+        const int length = std::abs(bx - ax) + std::abs(bz - az);
+        const bool upright = dx == 0;
+        const int line = upright ? ax : az;
+        const int low = upright ? px : pz;
+        const bool shared = sharedLine(line) && (line == low || line == low + chunkCells);
+        for (int i = 1; i < length; ++i)
         {
-            const int sides = splitSides(x, z, s);
-            if (sides != 0)
+            const int x = ax + i * dx;
+            const int z = az + i * dz;
+            const int t = upright ? z : x;
+            bool keep = false;
+            if (shared)
             {
-                fan(x, z, s, sides);
+                keep = t % edgeStep == 0 || fineStretch(upright, line, t);
             }
             else
             {
-                quad(x, z, s);
+                const int along = t - (upright ? pz : px);
+                keep = along % s == 0;
+                if (!keep && s >= 2)
+                {
+                    // The two cells this stretch of the side lies between.
+                    const int start = (upright ? pz : px) + along / s * s;
+                    for (int side = -1; side <= 0 && !keep; ++side)
+                    {
+                        const int cell = line + side * s;
+                        if (cell >= low && cell < low + chunkCells)
+                        {
+                            keep = upright ? split(cell, start, s) : split(start, cell, s);
+                        }
+                    }
+                }
+            }
+            if (keep)
+            {
+                emit(x, z);
             }
         }
-        else if (in < s * s)
+    };
+    const auto corner = [n](int x, int z) { return static_cast<uint32_t>(z * n + x); };
+    // Two triangles, split along the diagonal that follows the ground best,
+    // so ridges and gullies are not cut across.
+    const auto quad = [&](int x, int z, int q, auto&& triangle)
+    {
+        const uint32_t a = corner(x, z);
+        const uint32_t b = corner(x + q, z);
+        const uint32_t c = corner(x, z + q);
+        const uint32_t d = corner(x + q, z + q);
+        const float acDiagonal = std::fabs(heights.At(x, z) - heights.At(x + q, z + q));
+        const float bdDiagonal = std::fabs(heights.At(x + q, z) - heights.At(x, z + q));
+        if (acDiagonal < bdDiagonal)
         {
-            for (int fz = z; fz < z + s; ++fz)
+            triangle(a, c, d);
+            triangle(a, d, b);
+        }
+        else
+        {
+            triangle(a, c, b);
+            triangle(b, c, d);
+        }
+    };
+    struct Point
+    {
+        int x;
+        int z;
+    };
+    // The corners round a shape whose own corners are `joints`, in the turn
+    // of a cell's (x, z), (x, z + q), (x + q, z + q), (x + q, z).
+    constexpr int kMostRound = 4 * ((kMaxResolution - 1) / kMaxChunksAcross) + 16;
+    uint32_t round[kMostRound];
+    const auto walk = [&](const Point* joints, int count, int s, int px, int pz)
+    {
+        int corners = 0;
+        for (int j = 0; j < count; ++j)
+        {
+            const Point& a = joints[j];
+            const Point& b = joints[(j + 1) % count];
+            round[corners++] = corner(a.x, a.z);
+            between(a.x, a.z, b.x, b.z, s, px, pz, [&](int x, int z) { round[corners++] = corner(x, z); });
+        }
+        return corners;
+    };
+    // A piece's side: 0 the near (z0), 1 the far, 2 the left (x0), 3 the
+    // right. `u` runs along it and `v` into the piece.
+    const auto sideLine = [&](int side, int px, int pz)
+    {
+        return side == 0 ? pz : side == 1 ? pz + chunkCells : side == 2 ? px : px + chunkCells;
+    };
+    const auto sidePoint = [&](int side, int px, int pz, int u, int v)
+    {
+        switch (side)
+        {
+            case 0: return Point{ px + u, pz + v };
+            case 1: return Point{ px + u, pz + chunkCells - v };
+            case 2: return Point{ px + v, pz + u };
+            default: return Point{ px + chunkCells - v, pz + u };
+        }
+    };
+    // Whether the stretch of a piece's side from `u` keeps no corner inside
+    // it: the line is shared, and neither piece beside it has a hole.
+    const auto coarseStretch = [&](int side, int px, int pz, int u)
+    {
+        const int line = sideLine(side, px, pz);
+        return sharedLine(line) && !fineStretch(side >= 2, line, (side >= 2 ? pz : px) + u);
+    };
+    // Every triangle of the piece at (px, pz) at the level of cells of `s`.
+    const auto piece = [&](int px, int pz, int s, auto&& triangle)
+    {
+        const auto fanFrom = [&](uint32_t from, int first, int corners)
+        {
+            for (int i = first; i + 1 < corners; ++i)
             {
-                for (int fx = x; fx < x + s; ++fx)
+                triangle(from, round[i], round[i + 1]);
+            }
+        };
+        // Cells finer than the edge step have corners the line does not
+        // keep, so along it they are drawn as strips.
+        const bool strips = s < edgeStep;
+        const auto inStrip = [&](int x, int z)
+        {
+            return strips && ((z == pz && coarseStretch(0, px, pz, x - px)) ||
+                              (z + s == pz + chunkCells && coarseStretch(1, px, pz, x - px)) ||
+                              (x == px && coarseStretch(2, px, pz, z - pz)) ||
+                              (x + s == px + chunkCells && coarseStretch(3, px, pz, z - pz)));
+        };
+        for (int z = pz; z < pz + chunkCells; z += s)
+        {
+            for (int x = px; x < px + chunkCells; x += s)
+            {
+                const int in = holesIn(x, z, s);
+                if (in == 0)
                 {
-                    if (!holes[static_cast<size_t>(fz) * cellsAcross + fx])
+                    if (inStrip(x, z))
                     {
-                        quad(fx, fz, 1);
+                        continue;
+                    }
+                    const Point joints[4] = { { x, z }, { x, z + s }, { x + s, z + s }, { x + s, z } };
+                    const int corners = walk(joints, 4, s, px, pz);
+                    if (corners == 4)
+                    {
+                        quad(x, z, s, triangle);
+                    }
+                    else
+                    {
+                        // A fan from its middle round all of them.
+                        const uint32_t middle = corner(x + s / 2, z + s / 2);
+                        fanFrom(middle, 0, corners);
+                        triangle(middle, round[corners - 1], round[0]);
+                    }
+                }
+                else if (in < s * s)
+                {
+                    for (int fz = z; fz < z + s; ++fz)
+                    {
+                        for (int fx = x; fx < x + s; ++fx)
+                        {
+                            if (!holes[static_cast<size_t>(fz) * cellsAcross + fx])
+                            {
+                                quad(fx, fz, 1, triangle);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!strips)
+        {
+            return;
+        }
+        // A strip: the cells along one stretch of a line, a fan from a corner
+        // the line keeps. Where two such stretches meet at the piece's
+        // corner, the two strips as one, round the corner.
+        const int last = chunkCells - edgeStep;
+        // The piece's corners: the two sides that meet at each.
+        const int cornerSides[4][2] = { { 0, 2 }, { 0, 3 }, { 1, 2 }, { 1, 3 } };
+        bool rounded[4][2] = {};  // [side][its first or last stretch]: drawn round a corner
+        for (int c = 0; c < 4; ++c)
+        {
+            const int a = cornerSides[c][0];
+            const int b = cornerSides[c][1];
+            const bool aLast = b == 3;
+            const bool bLast = a == 1;
+            if (!coarseStretch(a, px, pz, aLast ? last : 0) || !coarseStretch(b, px, pz, bLast ? last : 0))
+            {
+                continue;
+            }
+            rounded[a][aLast ? 1 : 0] = true;
+            rounded[b][bLast ? 1 : 0] = true;
+            // In side a's u and v, u from the corner: the corner, along b's
+            // line, in, back along the cells' inner sides, out along a's.
+            const int e = edgeStep;
+            const int local[6][2] = { { 0, 0 }, { 0, e }, { s, e }, { s, s }, { e, s }, { e, 0 } };
+            // Mirrored once (the corner at the side's far end, or the far
+            // side), the shape turns the other way round: walked backwards.
+            const bool mirrored = aLast != (a == 1);
+            Point joints[6];
+            for (int j = 0; j < 6; ++j)
+            {
+                const int from = j == 0 || !mirrored ? j : 6 - j;
+                const int u = aLast ? chunkCells - local[from][0] : local[from][0];
+                joints[j] = sidePoint(a, px, pz, u, local[from][1]);
+            }
+            const int corners = walk(joints, 6, s, px, pz);
+            fanFrom(round[0], 1, corners);
+        }
+        for (int side = 0; side < 4; ++side)
+        {
+            for (int u = 0; u < chunkCells; u += edgeStep)
+            {
+                if (!coarseStretch(side, px, pz, u) || (u == 0 && rounded[side][0]) || (u == last && rounded[side][1]))
+                {
+                    continue;
+                }
+                // The near and the right side turn as x and z do; the others the other way.
+                const bool mirrored = side == 1 || side == 2;
+                const int local[4][2] = { { u, 0 }, { u, s }, { u + edgeStep, s }, { u + edgeStep, 0 } };
+                // A fan from one end of the stretch passes by any corner
+                // between on the two sides that start there: from the end
+                // where there is none.
+                for (int attempt = 0; attempt < 2; ++attempt)
+                {
+                    Point joints[4];
+                    for (int j = 0; j < 4; ++j)
+                    {
+                        const int turn = mirrored ? (4 - j) % 4 : j;
+                        const int from = attempt == 0 ? turn : (turn + 3) % 4;
+                        joints[j] = sidePoint(side, px, pz, local[from][0], local[from][1]);
+                    }
+                    int passed = 0;
+                    between(joints[0].x, joints[0].z, joints[1].x, joints[1].z, s, px, pz, [&](int, int) { ++passed; });
+                    between(joints[3].x, joints[3].z, joints[0].x, joints[0].z, s, px, pz, [&](int, int) { ++passed; });
+                    if (passed == 0 || attempt == 1)
+                    {
+                        const int corners = walk(joints, 4, s, px, pz);
+                        fanFrom(round[0], 1, corners);
+                        break;
                     }
                 }
             }
         }
     };
-    const auto fanCorners = [](int s, int sides)
-    {
-        int count = 4;
-        for (int side = 1; side <= 8; side <<= 1)
-        {
-            count += (sides & side) ? s - 1 : 0;
-        }
-        return count;
-    };
     size_t indexTotal = 0;
     for (int level = 0; level < levels; ++level)
     {
-        const int s = 1 << level;
-        for (int z = 0; z < cellsAcross; z += s)
+        for (int cz = 0; cz < across; ++cz)
         {
-            for (int x = 0; x < cellsAcross; x += s)
+            for (int cx = 0; cx < across; ++cx)
             {
-                cellsOf(
-                    x, z, s, [&](int, int, int) { indexTotal += 6; },
-                    [&](int, int, int q, int sides) { indexTotal += 3 * static_cast<size_t>(fanCorners(q, sides)); });
+                piece(cx * chunkCells, cz * chunkCells, 1 << level,
+                      [&](uint32_t, uint32_t, uint32_t) { indexTotal += 3; });
             }
         }
     }
@@ -664,109 +872,24 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
         }
     }
 
-    // Each piece at each level: two triangles a cell, split along the
-    // diagonal that follows the ground best, so ridges and gullies are not
-    // cut across.
+    // Each piece at each level.
     uint32_t* indices = out.indices.Data();
     size_t k = 0;
-    const auto corner = [n](int x, int z) { return static_cast<uint32_t>(z * n + x); };
-    const auto triangle = [&](uint32_t a, uint32_t b, uint32_t c)
-    {
-        indices[k++] = a;
-        indices[k++] = b;
-        indices[k++] = c;
-    };
     for (int level = 0; level < levels; ++level)
     {
-        const int s = 1 << level;
         for (int cz = 0; cz < across; ++cz)
         {
             for (int cx = 0; cx < across; ++cx)
             {
                 TerrainChunk& chunk = out.chunks[static_cast<size_t>(cz) * across + cx];
-                const int x0 = cx * chunkCells;
-                const int z0 = cz * chunkCells;
-                const int x1 = x0 + chunkCells;
-                const int z1 = z0 + chunkCells;
                 chunk.firstIndex[level] = static_cast<uint32_t>(k);
-                const auto quad = [&](int x, int z, int q)
-                {
-                    const uint32_t a = corner(x, z);
-                    const uint32_t b = corner(x + q, z);
-                    const uint32_t c = corner(x, z + q);
-                    const uint32_t d = corner(x + q, z + q);
-                    const float acDiagonal = std::fabs(heights.At(x, z) - heights.At(x + q, z + q));
-                    const float bdDiagonal = std::fabs(heights.At(x + q, z) - heights.At(x, z + q));
-                    if (acDiagonal < bdDiagonal)
-                    {
-                        triangle(a, c, d);
-                        triangle(a, d, b);
-                    }
-                    else
-                    {
-                        triangle(a, c, b);
-                        triangle(b, c, d);
-                    }
-                };
-                // A whole cell with every corner along some of its sides: a fan from its middle round all of them, in
-                // the same turn as quad's triangles.
-                const auto fan = [&](int x, int z, int q, int sides)
-                {
-                    const uint32_t middle = corner(x + q / 2, z + q / 2);
-                    uint32_t first = 0;
-                    uint32_t last = 0;
-                    bool started = false;
-                    const auto to = [&](int px, int pz)
-                    {
-                        const uint32_t p = corner(px, pz);
-                        if (started)
-                        {
-                            triangle(middle, last, p);
-                        }
-                        else
-                        {
-                            first = p;
-                            started = true;
-                        }
-                        last = p;
-                    };
-                    for (int i = 0; i < q; ++i)
-                    {
-                        if (i == 0 || (sides & 1))
-                        {
-                            to(x, z + i);
-                        }
-                    }
-                    for (int i = 0; i < q; ++i)
-                    {
-                        if (i == 0 || (sides & 2))
-                        {
-                            to(x + i, z + q);
-                        }
-                    }
-                    for (int i = 0; i < q; ++i)
-                    {
-                        if (i == 0 || (sides & 4))
-                        {
-                            to(x + q, z + q - i);
-                        }
-                    }
-                    for (int i = 0; i < q; ++i)
-                    {
-                        if (i == 0 || (sides & 8))
-                        {
-                            to(x + q - i, z);
-                        }
-                    }
-                    triangle(middle, last, first);
-                };
-                for (int z = z0; z < z1; z += s)
-                {
-                    for (int x = x0; x < x1; x += s)
-                    {
-                        cellsOf(x, z, s, quad, fan);
-                    }
-                }
+                piece(cx * chunkCells, cz * chunkCells, 1 << level,
+                      [&](uint32_t a, uint32_t b, uint32_t c)
+                      {
+                          indices[k++] = a;
+                          indices[k++] = b;
+                          indices[k++] = c;
+                      });
                 chunk.indexCount[level] = static_cast<uint32_t>(k) - chunk.firstIndex[level];
             }
         }

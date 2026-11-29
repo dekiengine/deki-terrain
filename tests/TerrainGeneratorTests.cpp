@@ -164,13 +164,15 @@ TEST(TerrainGenerator, MeshIsWellFormed)
     EXPECT_EQ(mesh.VertexCount(), n * n);
     EXPECT_EQ(mesh.ChunkCount(), static_cast<uint32_t>(mesh.chunksAcross * mesh.chunksAcross));
     EXPECT_EQ(mesh.surface.Count(), static_cast<size_t>(n) * n * 4);
-    // Level 0 of every piece is every cell of the grid, once.
+    // Level 0 of every piece is every cell of the grid, but for the strips
+    // along the lines between pieces, which are fewer triangles.
     uint32_t ground = 0;
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
         ground += mesh.chunks[c].indexCount[0];
     }
-    EXPECT_EQ(ground, (n - 1) * (n - 1) * 6);
+    EXPECT_LE(ground, (n - 1) * (n - 1) * 6);
+    EXPECT_GT(ground, (n - 1) * (n - 3) * 6);
     for (uint32_t i = 0; i < mesh.IndexCount(); ++i)
     {
         ASSERT_LT(mesh.indices[i], mesh.VertexCount());
@@ -219,17 +221,19 @@ TEST(TerrainGenerator, GroundFacesUp)
     }
 }
 
-TEST(TerrainGenerator, PiecesMeetCornerForCorner)
+// The corners each level of each piece is drawn from along each line it
+// shares with another piece: all the same set, so no pair of levels leaves a
+// gap. And fewer than every corner, away from a hole.
+void ExpectPiecesMeet(const TerrainMesh& mesh, bool everyCornerSomewhere)
 {
-    const TerrainSpec spec = Small();
-    TerrainHeights heights;
-    ASSERT_TRUE(GenerateHeights(spec, heights));
-    TerrainMesh mesh;
-    ASSERT_TRUE(BuildTerrainMesh(heights, mesh));
     ASSERT_GT(mesh.chunksAcross, 1);
     const int n = mesh.resolution;
     const int cells = mesh.chunkCells;
     std::vector<uint8_t> used(static_cast<size_t>(n) * n);
+    // What the first piece and level to draw a corner of a line made of it: 1 used, 2 not.
+    std::vector<uint8_t> agreed(static_cast<size_t>(n) * n, 0);
+    size_t kept = 0;
+    size_t onLines = 0;
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
         const TerrainChunk& chunk = mesh.chunks[c];
@@ -242,53 +246,100 @@ TEST(TerrainGenerator, PiecesMeetCornerForCorner)
             {
                 used[mesh.indices[chunk.firstIndex[level] + i]] = 1;
             }
-            // Every corner along a line shared with another piece, at any
-            // level: so no level of one leaves a gap against any of the other.
+            const auto check = [&](int x, int z)
+            {
+                const size_t at = static_cast<size_t>(z) * n + x;
+                const uint8_t is = used[at] ? 1 : 2;
+                if (agreed[at] == 0)
+                {
+                    agreed[at] = is;
+                    ++onLines;
+                    kept += is == 1 ? 1 : 0;
+                }
+                ASSERT_EQ(agreed[at], is) << "piece " << c << " level " << level << " at (" << x << ", " << z << ")";
+            };
             for (int t = 0; t <= cells; ++t)
             {
                 if (x0 > 0)
                 {
-                    ASSERT_TRUE(used[static_cast<size_t>(z0 + t) * n + x0]) << "level " << level;
+                    check(x0, z0 + t);
                 }
                 if (x0 + cells < n - 1)
                 {
-                    ASSERT_TRUE(used[static_cast<size_t>(z0 + t) * n + x0 + cells]) << "level " << level;
+                    check(x0 + cells, z0 + t);
                 }
                 if (z0 > 0)
                 {
-                    ASSERT_TRUE(used[static_cast<size_t>(z0) * n + x0 + t]) << "level " << level;
+                    check(x0 + t, z0);
                 }
                 if (z0 + cells < n - 1)
                 {
-                    ASSERT_TRUE(used[static_cast<size_t>(z0 + cells) * n + x0 + t]) << "level " << level;
+                    check(x0 + t, z0 + cells);
                 }
             }
         }
     }
+    EXPECT_GT(kept, onLines / static_cast<size_t>(DekiTerrain::kEdgeStep) - 1);
+    if (everyCornerSomewhere)
+    {
+        EXPECT_GT(kept, onLines / 2);
+    }
+    else
+    {
+        EXPECT_LT(kept, onLines / 2);
+    }
 }
 
-TEST(TerrainGenerator, NoCrackOpensRoundAHole)
+TEST(TerrainGenerator, PiecesMeetCornerForCorner)
 {
     const TerrainSpec spec = Small();
     TerrainHeights heights;
     ASSERT_TRUE(GenerateHeights(spec, heights));
-    const int n = heights.resolution;
-    const int cells = n - 1;
-    // A round hole, its edge through coarse cells of every level.
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh));
+    ExpectPiecesMeet(mesh, false);
+}
+
+TEST(TerrainGenerator, PiecesMeetCornerForCornerRoundHoles)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    const int cells = heights.resolution - 1;
+    // Holes on a line between pieces, at a corner where four meet, and beside a line.
     std::vector<uint8_t> holes(static_cast<size_t>(cells) * cells, 0);
-    for (int z = 0; z < cells; ++z)
+    const auto cut = [&](int x, int z, int w, int h)
     {
-        for (int x = 0; x < cells; ++x)
+        for (int cz = z; cz < z + h; ++cz)
         {
-            const float dx = static_cast<float>(x) - 21.3f;
-            const float dz = static_cast<float>(z) - 37.6f;
-            holes[static_cast<size_t>(z) * cells + x] = dx * dx + dz * dz < 9.7f * 9.7f ? 1 : 0;
+            for (int cx = x; cx < x + w; ++cx)
+            {
+                holes[static_cast<size_t>(cz) * cells + cx] = 1;
+            }
         }
-    }
+    };
+    cut(30, 9, 5, 3);
+    cut(31, 31, 3, 2);
+    cut(45, 34, 1, 1);
+    cut(33, 50, 2, 7);
     TerrainMesh mesh;
     ASSERT_TRUE(BuildTerrainMesh(heights, mesh, holes.data()));
+    ExpectPiecesMeet(mesh, true);
+}
+
+// No edge inside a piece belongs to one triangle alone, at any level, but
+// along a hole: anything else is a crack. And every triangle faces up.
+void ExpectNoCrackInAPiece(const TerrainHeights& heights, const std::vector<uint8_t>& holes)
+{
+    const int n = heights.resolution;
+    const int cells = n - 1;
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh, holes.empty() ? nullptr : holes.data()));
     const auto hole = [&](int x, int z)
-    { return x >= 0 && z >= 0 && x < cells && z < cells && holes[static_cast<size_t>(z) * cells + x] != 0; };
+    {
+        return !holes.empty() && x >= 0 && z >= 0 && x < cells && z < cells &&
+               holes[static_cast<size_t>(z) * cells + x] != 0;
+    };
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
         const TerrainChunk& chunk = mesh.chunks[c];
@@ -350,6 +401,34 @@ TEST(TerrainGenerator, NoCrackOpensRoundAHole)
             }
         }
     }
+}
+
+TEST(TerrainGenerator, NoCrackOpensRoundAHole)
+{
+    const TerrainSpec spec = Small();
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    const int n = heights.resolution;
+    const int cells = n - 1;
+    // A round hole, its edge through coarse cells of every level.
+    std::vector<uint8_t> holes(static_cast<size_t>(cells) * cells, 0);
+    for (int z = 0; z < cells; ++z)
+    {
+        for (int x = 0; x < cells; ++x)
+        {
+            const float dx = static_cast<float>(x) - 21.3f;
+            const float dz = static_cast<float>(z) - 37.6f;
+            holes[static_cast<size_t>(z) * cells + x] = dx * dx + dz * dz < 9.7f * 9.7f ? 1 : 0;
+        }
+    }
+    ExpectNoCrackInAPiece(heights, holes);
+}
+
+TEST(TerrainGenerator, NoCrackOpensInAPiece)
+{
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(Small(), heights));
+    ExpectNoCrackInAPiece(heights, {});
 }
 
 TEST(TerrainGenerator, LevelsGetCoarser)
