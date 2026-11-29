@@ -50,15 +50,14 @@ float4 Shade(Fragment f)
     const float3 eyeward = uEye - f.position;
     const float nearness = rsqrt(dot(eyeward, eyeward));
     // Ripples: the image of them read twice, at two sizes neither a whole
-    // multiple of the other, the second turned a quarter round and bent by
-    // the first, each drifting its own way, so no row of them repeats. Far
+    // multiple of the other, the second turned a quarter round, each
+    // drifting its own way, so no row of them repeats. Far
     // away, where a pixel holds many, its coarser copies even them out.
     // Only the surface's tilt, which is all a mirror shows.
     const float2 q = f.position.xz / max(uParams.y, 0.1);
     const float t = uTime;
     const float4 first = uTexture2.Sample(uTexture2Sampler, q * 0.21 + t * float2(0.031, 0.017));
-    const float4 second = uTexture2.Sample(uTexture2Sampler, float2(q.y, -q.x) * 0.127 + t * float2(-0.019, 0.027) +
-                                                             first.rg * 0.08);
+    const float4 second = uTexture2.Sample(uTexture2Sampler, float2(q.y, -q.x) * 0.127 + t * float2(-0.019, 0.027));
     // In patches, as a breeze ruffles some of a lake and leaves the rest.
     const float2 tilt = (first.rg + second.rg - 1.0) * (uParams.x * (0.092 + 0.172 * second.a));
 
@@ -79,13 +78,14 @@ float4 Shade(Fragment f)
         // How much of the bed the water lets through: all at the shore,
         // none from there on.
         const float through = (1.0 - down) * (1.0 - down) * (1.0 - down);
-        // The light the ripples gather on the bed: a net of bright lines,
-        // where both readings of the ripples' image have one, so it changes
-        // shape as they drift.
-        const float lines = min(first.b, second.b);
+        // The light the ripples gather on the bed: the first reading's
+        // net of bright lines, whole, brighter and fainter along them as
+        // the second's drifts across. (Only where both had a line, the net
+        // was cut into pieces.)
+        const float lines = first.b * (0.3 + second.b);
         // Wet, the bed is darker than the dry ground the image holds
         // (terrain.shader's wet shore).
-        const float3 lit = bed.rgb * (0.68 + lines * uParams.x * 0.8);
+        const float3 lit = bed.rgb * (0.68 + lines * uParams.x * 0.7);
         // The water's colour: pale over the sand, its own in the deep.
         const float3 pale = uColor.rgb * 0.35 + float3(0.10, 0.36, 0.34);
         under = lerp(lerp(pale, uColor.rgb, down), lit, through);
@@ -141,16 +141,19 @@ float4 Shade(Fragment f)
     }
 
     // In the film at the edge, which is laid over the ground. The water
-    // laps up the beach, as far as the sheet lies, and draws back, a little
-    // out of step along the shore; the ground it leaves is wet (the
+    // laps up the beach, as far as the sheet lies, and draws back, only a
+    // little out of step along the shore; the ground it leaves is wet (the
     // terrain's shader darkens it along the water line).
-    const float lap = 0.5 + 0.5 * sin(t * 0.8 + first.a * 5.0 + second.a * 3.0);
+    const float lap = 0.5 + 0.5 * sin(t * 0.8 + first.a * 1.5);
     const float reach = depth - kSwash * (1.0 - lap);
-    // It comes in with its depth, so it and the ground run into each other.
-    const float covers = saturate(reach / kFilm);
-    // Foam along its edge: a broken line, widest as the water runs up
-    // the beach and thinning out as it draws back.
-    const float edge = saturate(reach * 30.0) * saturate(1.0 - reach / (0.03 + 0.06 * lap));
-    const float foam = edge * (0.3 + 0.5 * first.a) * (0.35 + 0.65 * lap);
+    // It comes in with its depth, so it and the ground run into each other;
+    // whole by the film's depth however far it has drawn back, as the
+    // solid water beside the film is.
+    const float covers = saturate(reach / (kFilm - kSwash));
+    // Foam along its edge: one soft line the whole way round, there all
+    // the time, a little thicker as the water runs up the beach. (Coming
+    // and going with the lap, it showed in pieces that began and ended.)
+    const float edge = saturate(reach * 25.0) * saturate(1.0 - reach / 0.1);
+    const float foam = edge * edge * (0.3 + 0.2 * lap + 0.15 * first.a);
     return float4(lerp(water, f.light * 0.95, foam), max(covers, foam));
 }
