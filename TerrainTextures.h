@@ -105,6 +105,16 @@ struct GroundMapSpec
     const GroundPhoto* photos = nullptr;
     float size = 0.0f;
     float photoSpan = 6.0f;
+    // The ground's heights in metres, one a corner, `surfaceResolution` to
+    // a side as the surface is: with them and the size, steep ground gets
+    // the crags and ledges of rock (the map's finer normal and its colour),
+    // which a mesh of the ground is too coarse to have. Null for none.
+    const float* heights = nullptr;
+    // How strong the ground's patches of lighter and darker, drier and
+    // lusher are, and how far steep ground's crags stand out: 1 as a field
+    // and a rock face have them, 0 for none, up to 2.
+    float patches = 1.0f;
+    float crags = 1.0f;
 };
 
 /// `share` (spec.layerCount of them, adding up to 1) blended by height at

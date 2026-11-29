@@ -45,7 +45,10 @@ struct SourceHeader
     float shoreLine = 0.0f;
     float bareEarth = 0.0f;
     int8_t ruleLayers[5] = {};  // ground, earth, rock, snow, sand
-    uint8_t padding2[3] = {};
+    // A hundredth each, and 1: 0 in a file from before them, which is 1.
+    uint8_t patches = 0;
+    uint8_t crags = 0;
+    uint8_t padding2 = 0;
 };
 
 struct SourceLayer
@@ -144,6 +147,8 @@ bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
     h.bakeGrain = source.bakeGrain ? 1 : 0;
     h.heightBlend = static_cast<uint8_t>(std::lround(std::clamp(source.heightBlend, 0.0f, 1.0f) * 255.0f));
     h.photoSpan = static_cast<uint8_t>(std::lround(std::clamp(source.photoSpan * 4.0f, 1.0f, 255.0f)));
+    h.patches = static_cast<uint8_t>(std::lround(std::clamp(source.patches, 0.0f, 2.0f) * 100.0f) + 1);
+    h.crags = static_cast<uint8_t>(std::lround(std::clamp(source.crags, 0.0f, 2.0f) * 100.0f) + 1);
     const TerrainSpec& g = source.generator;
     h.seed = g.seed;
     h.mountains = g.mountains;
@@ -222,6 +227,8 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
     s.bakeGrain = h.bakeGrain != 0;
     s.heightBlend = static_cast<float>(h.heightBlend) / 255.0f;
     s.photoSpan = h.photoSpan > 0 ? static_cast<float>(h.photoSpan) / 4.0f : 6.0f;
+    s.patches = h.patches > 0 ? static_cast<float>(h.patches - 1) / 100.0f : 1.0f;
+    s.crags = h.crags > 0 ? static_cast<float>(h.crags - 1) / 100.0f : 1.0f;
     s.generator.seed = h.seed;
     s.generator.mountains = h.mountains;
     s.generator.features = h.features;
@@ -357,6 +364,10 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
     spec.photos = made.data();
     spec.size = source.size;
     spec.photoSpan = source.photoSpan;
+    spec.patches = source.patches;
+    spec.crags = source.crags;
+    // The heights, for steep ground's crags: a corner each, as the mesh's are.
+    spec.heights = heights.resolution == mesh.resolution ? heights.heights.Data() : nullptr;
     Deki::Buffer<uint8_t> map;
     Deki::Buffer<uint8_t> grain;
     // The grain: with the base layers alone one image, a layer a channel;

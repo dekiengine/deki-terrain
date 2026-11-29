@@ -246,6 +246,15 @@ Along the shore the ground is wet: the terrain's shader darkens a band of
 it at the water line, and the water's edge laps up the beach and draws
 back.
 
+## Patches and Crags
+
+A terrain's **Patches** (0 to 2) makes the ground's colour patchy: lighter
+and darker tens of metres across, drier and lusher in wider patches, as no
+meadow is one green. **Crags** (0 to 2) gives steep ground the ledges and
+lumps of rock, in the light on it and in its colour, which a mesh of the
+ground is too coarse to have. Both are 1 by default and 0 for none, and
+both are baked into the ground's map, so they cost nothing to draw.
+
 ## Height Blend
 
 A terrain's **Height Blend** (0 to 1) makes layers meet by height: where two

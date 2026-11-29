@@ -476,6 +476,18 @@ void HeightBlend::Apply(float u, float v, float* share) const
     }
 }
 
+// The ground's patches (BuildGroundMap): how far across the widest are, in
+// metres, how much lighter and darker they go, and how much drier and
+// lusher.
+constexpr float kPatchMetres = 85.0f;
+constexpr float kPatchLight = 0.27f;
+constexpr float kPatchDry = 0.12f;
+// Steep ground's crags: how thick a bed of the rock is and how far the rock
+// stands out, in metres, and how much its slope turns the map's normal.
+constexpr float kBedMetres = 26.0f;
+constexpr float kCragMetres = 2.2f;
+constexpr float kCragTurn = 0.75f;
+
 bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
 {
     if (!MapReady(spec))
@@ -491,6 +503,61 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
     uint8_t* map = out.Data();
     float share[kMaxTerrainLayers] = {};
     const HeightBlend blend(spec);
+    // Steep ground's relief, a texel of the map each: ledges that follow
+    // the ground's height, as rock lies in beds, bent and broken by noise,
+    // and lumps between them. 0 on ground a walker would call level. How
+    // high the rock stands there, in metres, above the mesh's smooth face.
+    Deki::Buffer<float> relief;
+    const bool craggy = spec.heights && spec.size > 0.0f && spec.crags > 0.0f &&
+                        relief.Allocate(static_cast<size_t>(kGroundMapSide) * kGroundMapSide, Deki::Memory::External);
+    const float metresATexel = spec.size / last;
+    for (int y = 0; craggy && y < kGroundMapSide; ++y)
+    {
+        const float v = static_cast<float>(y) / last;
+        for (int x = 0; x < kGroundMapSide; ++x)
+        {
+            const float u = static_cast<float>(x) / last;
+            float nx = 0.0f, nz = 0.0f, shade = 1.0f;
+            SurfaceAt(spec.surface, spec.surfaceResolution, u, v, nx, nz, shade);
+            const float up = std::sqrt(std::max(1.0f - nx * nx - nz * nz, 0.0f));
+            // From about 30 degrees of slope, in full from 50.
+            const float steep = std::clamp((0.87f - up) / 0.23f, 0.0f, 1.0f);
+            float stands = 0.0f;
+            if (steep > 0.0f)
+            {
+                const float n = static_cast<float>(spec.surfaceResolution - 1);
+                const float sx = u * n, sy = v * n;
+                const int x0 = std::clamp(static_cast<int>(sx), 0, spec.surfaceResolution - 2);
+                const int y0 = std::clamp(static_cast<int>(sy), 0, spec.surfaceResolution - 2);
+                const float fx = sx - static_cast<float>(x0), fy = sy - static_cast<float>(y0);
+                const float* h = spec.heights + static_cast<size_t>(y0) * spec.surfaceResolution + x0;
+                const float top = h[0] + (h[1] - h[0]) * fx;
+                const float bottom =
+                    h[spec.surfaceResolution] + (h[spec.surfaceResolution + 1] - h[spec.surfaceResolution]) * fx;
+                const float height = top + (bottom - top) * fy;
+                const float mx = u * spec.size, mz = v * spec.size;
+                // The beds: bent over tens of metres and broken up over a
+                // few, so no two ledges run alike, and no thicker one place
+                // than another by chance.
+                const float bed = height / kBedMetres + Noise(mx / 70.0f, mz / 70.0f) * 5.0f +
+                                  Noise(mx / 17.0f + 5.3f, mz / 17.0f + 9.1f) * 1.4f;
+                const float across = bed - std::floor(bed);
+                // A ledge: its face rises in the bed's first fifth, and it
+                // slopes back over the rest.
+                const float ledge = across < 0.2f ? across * 5.0f : 1.0f - (across - 0.2f) * 0.6f;
+                // Lumps and gullies down the face, of two sizes.
+                const float lump = Noise(mx / 11.0f + 13.1f, mz / 11.0f + 71.3f) * 0.65f +
+                                   Noise(mx / 4.5f + 3.7f, mz / 4.5f + 41.9f) * 0.35f;
+                stands = steep * kCragMetres * spec.crags * (ledge * 0.35f + lump * 0.65f);
+            }
+            relief[static_cast<size_t>(y) * kGroundMapSide + x] = stands;
+        }
+    }
+    const auto stands = [&](int x, int y)
+    {
+        return relief[static_cast<size_t>(std::clamp(y, 0, kGroundMapSide - 1)) * kGroundMapSide +
+                      std::clamp(x, 0, kGroundMapSide - 1)];
+    };
     for (int y = 0; y < kGroundMapSide; ++y)
     {
         const float v = static_cast<float>(y) / last;
@@ -499,8 +566,42 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
             const float u = static_cast<float>(x) / last;
             float nx = 0.0f, nz = 0.0f, shade = 1.0f;
             SurfaceAt(spec.surface, spec.surfaceResolution, u, v, nx, nz, shade);
+            float hollow = 1.0f;
+            if (craggy)
+            {
+                // The relief's slope turns the normal the light is worked
+                // out from, and its hollows are darker, its lips lighter.
+                const float here = stands(x, y);
+                const float gx = (stands(x + 1, y) - stands(x - 1, y)) / (2.0f * metresATexel);
+                const float gz = (stands(x, y + 1) - stands(x, y - 1)) / (2.0f * metresATexel);
+                nx = std::clamp(nx - gx * kCragTurn, -0.98f, 0.98f);
+                nz = std::clamp(nz - gz * kCragTurn, -0.98f, 0.98f);
+                const float round = (stands(x + 2, y) + stands(x - 2, y) + stands(x, y + 2) + stands(x, y - 2)) * 0.25f;
+                hollow = std::clamp(1.0f + (here - round) / kCragMetres * 0.9f, 0.6f, 1.25f);
+            }
             SharesAt(spec, u, v, share);
             blend.Apply(u, v, share);
+            // No field is one colour from end to end: lighter and darker in
+            // patches tens of metres across, and here drier and yellower,
+            // there lusher and bluer, in wider ones. In the map, so drawing
+            // it costs nothing. It takes the ground's size, to lay the
+            // patches out in metres.
+            float tint[3] = { 1.0f, 1.0f, 1.0f };
+            if (spec.size > 0.0f && spec.patches > 0.0f)
+            {
+                const float mx = u * spec.size;
+                const float mz = v * spec.size;
+                const float patch =
+                    Noise(mx / kPatchMetres, mz / kPatchMetres) * 0.65f +
+                    Noise(mx / (kPatchMetres * 0.27f) + 31.7f, mz / (kPatchMetres * 0.27f) + 11.3f) * 0.35f;
+                const float light = 1.0f + kPatchLight * spec.patches * (patch * 2.0f - 1.0f);
+                const float dry =
+                    kPatchDry * spec.patches *
+                    (Noise(mx / (kPatchMetres * 1.6f) + 57.1f, mz / (kPatchMetres * 1.6f) + 83.9f) * 2.0f - 1.0f);
+                tint[0] = light * (1.0f + dry);
+                tint[1] = light * (1.0f + dry * 0.3f);
+                tint[2] = light * (1.0f - dry * 1.4f);
+            }
             uint8_t* colour = map + (static_cast<size_t>(y) * kGroundMapWidth + x) * 4;
             for (int ch = 0; ch < 3; ++ch)
             {
@@ -509,7 +610,7 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
                 {
                     albedo += share[layer] * spec.average[layer][ch];
                 }
-                colour[ch] = Byte(albedo * shade / kGroundShadeRange);
+                colour[ch] = Byte(albedo * tint[ch] * shade * hollow / kGroundShadeRange);
             }
             const auto base = [&](int layer) { return layer < spec.layerCount ? Byte(share[layer]) : uint8_t{ 0 }; };
             colour[3] = base(1);

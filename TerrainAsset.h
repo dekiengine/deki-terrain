@@ -38,9 +38,9 @@
 namespace DekiTerrain
 {
 
-// 6: grain against the brightness round it; 5: no skirts; 4: pieces own their corners; 3: past four layers; 2: the hole
-// mask, pieces' holeEdge
-constexpr uint32_t kTerrainAssetVersion = 6;
+// 7: patches in the ground map; 6: grain against the brightness round it; 5: no skirts; 4: pieces own their corners; 3:
+// past four layers; 2: the hole mask, pieces' holeEdge
+constexpr uint32_t kTerrainAssetVersion = 7;
 
 /// One image of a baked terrain, as it is stored.
 struct TerrainImageHeader

@@ -1007,6 +1007,26 @@ private:
         }
         ui.Hint(Tr("Where layers meet, the one whose photo stands higher wins: a ragged, natural edge rather than a "
                    "fade. Baked into the ground, so it costs nothing to draw."));
+        float patches = m_Source.patches;
+        if (ui.SliderField(Tr("Patches"), &patches, 0.0f, 2.0f))
+        {
+            TerrainSource after = m_Source;
+            after.patches = patches;
+            Change(Tr("Change how patchy a terrain's ground is"), projectPath, relative, m_Bytes, after);
+            m_Loaded.clear();
+        }
+        ui.Hint(Tr("How patchy the ground's colour is: lighter and darker, drier and lusher, as no meadow is one "
+                   "green. 0 for one colour a layer. Baked into the ground, so it costs nothing to draw."));
+        float crags = m_Source.crags;
+        if (ui.SliderField(Tr("Crags"), &crags, 0.0f, 2.0f))
+        {
+            TerrainSource after = m_Source;
+            after.crags = crags;
+            Change(Tr("Change how craggy a terrain's steep ground is"), projectPath, relative, m_Bytes, after);
+            m_Loaded.clear();
+        }
+        ui.Hint(Tr("How far ledges and lumps of rock stand out of steep ground, in its light and its colour. 0 for "
+                   "smooth faces. Baked into the ground, so it costs nothing to draw."));
     }
 
     void ImportHeightmap(const std::string& projectPath, const std::string& relative, const std::string& picked)
@@ -1190,6 +1210,8 @@ public:
 "bakeGrain":{"type":"boolean"},
 "heightBlend":{"type":"number","description":"0 to 1: layers meet by their photos' height, a ragged edge rather than a fade"},
 "photoSpan":{"type":"number","description":"Metres a photo spans on the ground (the shader's uParams.x), for heightBlend"},
+"patches":{"type":"number","description":"0 to 2: how patchy the ground's colour is (1 as a meadow is, 0 one colour a layer)"},
+"crags":{"type":"number","description":"0 to 2: how far ledges and lumps of rock stand out of steep ground (0 smooth faces)"},
 "peakSlope":{"type":"number","description":"Degrees: no summit stays steeper (0: as made)"},
 "peakRadius":{"type":"number","description":"Metres: no summit stays sharper at its top than a dome of this radius (0: as made)"},
 "generator":{"type":"object","description":"seed, mountains, features, warp, erosion, erodeSteps"},
@@ -1213,6 +1235,8 @@ public:
         s.bakeGrain = args.value("bakeGrain", s.bakeGrain);
         s.heightBlend = args.value("heightBlend", s.heightBlend);
         s.photoSpan = args.value("photoSpan", s.photoSpan);
+        s.patches = args.value("patches", s.patches);
+        s.crags = args.value("crags", s.crags);
         if (args.contains("layers") && args["layers"].is_array() && !args["layers"].empty())
         {
             s.layers.clear();

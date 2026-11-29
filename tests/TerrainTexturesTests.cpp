@@ -664,6 +664,8 @@ TEST(TerrainFiles, HeightBlendIsKeptInTheFile)
     TerrainSource source;
     source.Reset(0.2f);
     source.heightBlend = 0.6f;
+    source.patches = 0.5f;
+    source.crags = 1.5f;
     source.photoSpan = 4.0f;
     std::vector<uint8_t> bytes;
     ASSERT_TRUE(EncodeTerrainSource(source, bytes));
@@ -671,5 +673,7 @@ TEST(TerrainFiles, HeightBlendIsKeptInTheFile)
     std::string error;
     ASSERT_TRUE(DecodeTerrainSource(bytes.data(), bytes.size(), back, error)) << error;
     EXPECT_NEAR(back.heightBlend, 0.6f, 0.01f);
+    EXPECT_NEAR(back.patches, 0.5f, 0.01f);
+    EXPECT_NEAR(back.crags, 1.5f, 0.01f);
     EXPECT_FLOAT_EQ(back.photoSpan, 4.0f);
 }

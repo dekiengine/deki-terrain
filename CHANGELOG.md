@@ -6,6 +6,15 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- **Ground that is not one colour, and rock that looks like rock**: the
+  ground map has patches, lighter and darker tens of metres across and
+  drier or lusher in wider ones, as a meadow or a beach has; and steep
+  ground has crags: ledges that follow the rock's beds, bent and broken
+  by noise, with lumps and gullies down the face, in the map's finer
+  normal (so the light picks them out) and in its colour. A terrain's
+  **Patches** and **Crags** set how strong each is (0 to 2; 1 by
+  default, 0 as before). Both are baked into the map, so drawing them
+  costs nothing. Baked terrains are made again (format 7).
 - **Ripples that look like ripples**: the water's ripple image is wind
   ripples of every size, sharp along their crests, not a few round sine
   waves, so a mirror image breaks into small streaks and the sun's glint

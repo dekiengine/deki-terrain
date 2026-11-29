@@ -53,6 +53,10 @@ struct TerrainSource
     // on the ground where they do (the shader's uParams.x; 6 as it draws).
     float heightBlend = 0.0f;
     float photoSpan = 6.0f;
+    // How patchy the ground's colour is, and how craggy its steep faces
+    // (GroundMapSpec's patches and crags): 0 to 2, 1 as nature has them.
+    float patches = 1.0f;
+    float crags = 1.0f;
     std::vector<TerrainLayer> layers = std::vector<TerrainLayer>(4);
     int32_t weightSide = 512;
     std::vector<uint16_t> heights;  // resolution x resolution
