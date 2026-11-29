@@ -17,6 +17,11 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   images it read already: about 0.1 M GPU cycles a frame on the RG40XX H.
 - **No snow on the wet shore**: none lies on the ground the water laps,
   nor under the water.
+- **The shore's sand is wet from the water line down**: the ground is
+  darker there and under the water, where the water draws its bed as
+  dark, and lighter up the beach; it was a dark stripe with brighter sand
+  under the water past it. The foam along the edge is wider as the water
+  runs up the beach.
 - **Water costs much less to draw, and runs into the ground at its
   edge**: it draws the bed under it itself, from the Terrain's ground map,
   and is solid, so a GPU need not draw the ground there; only a film at the

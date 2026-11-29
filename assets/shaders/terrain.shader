@@ -40,7 +40,6 @@ static const float kMapSide = 1024.0;   // TerrainTextures.h's kGroundMapSide
 static const float kShadeRange = 1.25;  // kGroundShadeRange
 static const float kSharper = -0.8;     // mip levels finer the grain is read, for ground seen at a shallow angle
 static const float kWetAbove = 0.22;    // how far above the scene's water the ground is wet, in metres
-static const float kWetUnder = 0.3;     // and how far under it the wet look goes on
 
 // The light on ground facing `n`. Vertex lit, the shading model's light from
 // the corners, with the strongest light's share there swapped for its share
@@ -147,12 +146,11 @@ float4 Shade(Fragment f)
     // mesh's corners; wet, the light is already darker and the sheen comes
     // with the haze.
     // Wet where the scene's water laps it (deki-3d's uWaterLevel): darker
-    // in a band along the water line, fading out up the beach and down
-    // into the water, whose own colour takes over there. No snow lies on
-    // the wet ground, nor under the water.
-    const float above = f.position.y - uWaterLevel;
-    const float dry = saturate(above / kWetAbove);
-    const float wet = (1.0 - dry) * saturate(1.0 + above / kWetUnder);
+    // from the water line down, as wet sand is, fading out up the beach
+    // (water.shader draws its bed as dark). No snow lies on the wet ground,
+    // nor under the water.
+    const float dry = saturate((f.position.y - uWaterLevel) / kWetAbove);
+    const float wet = 1.0 - dry;
     const float3 albedo = SnowOn(colour.rgb * (kShadeRange * 2.0 * grain), SnowLevel(n) * dry, grain);
     return float4(albedo * GroundLight(f, n) * (1.0 - 0.32 * wet), 1.0);
 }

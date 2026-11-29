@@ -42,7 +42,7 @@
 // slower.
 
 static const float kFilm = 0.3;    // WaterComponent.cpp's kFilm: how deep the film at the edge goes, in metres
-static const float kSwash = 0.05;  // how far down the beach the edge draws back as it laps, in metres of height
+static const float kSwash = 0.07;  // how far down the beach the edge draws back as it laps, in metres of height
 
 float4 Shade(Fragment f)
 {
@@ -81,7 +81,9 @@ float4 Shade(Fragment f)
         // The light the ripples gather on the bed in bright moving lines:
         // where the two readings of the ripples' image agree.
         const float lines = saturate(1.0 - abs(first.b - second.b) * 5.0);
-        const float3 lit = bed.rgb * (1.0 + lines * lines * uParams.x * 0.5);
+        // Wet, the bed is darker than the dry ground the image holds
+        // (terrain.shader's wet shore).
+        const float3 lit = bed.rgb * (0.68 + lines * lines * uParams.x * 0.4);
         // The water's colour: pale over the sand, its own in the deep.
         const float3 pale = uColor.rgb * 0.35 + float3(0.10, 0.36, 0.34);
         under = lerp(lerp(pale, uColor.rgb, down), lit, through);
@@ -144,9 +146,9 @@ float4 Shade(Fragment f)
     const float reach = depth - kSwash * (1.0 - lap);
     // It comes in with its depth, so it and the ground run into each other.
     const float covers = saturate(reach / kFilm);
-    // Foam along its edge: a thin broken line, more of it on the way up
-    // the beach than on the way back.
-    const float edge = saturate(reach * 40.0) * saturate(1.0 - reach / (0.03 + 0.03 * lap));
-    const float foam = edge * (0.25 + 0.45 * first.b) * (0.5 + 0.5 * lap);
+    // Foam along its edge: a broken line, widest as the water runs up
+    // the beach and thinning out as it draws back.
+    const float edge = saturate(reach * 30.0) * saturate(1.0 - reach / (0.03 + 0.06 * lap));
+    const float foam = edge * (0.35 + 0.6 * first.b) * (0.35 + 0.65 * lap);
     return float4(lerp(water, f.light * 0.95, foam), max(covers, foam));
 }
