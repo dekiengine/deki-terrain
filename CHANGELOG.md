@@ -39,6 +39,11 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
 
 ### Added
+- **Water mirrors the scene**: the hills, trees and clouds round a Water
+  show in it, not the sky's colour alone. It mirrors the frame before
+  (deki-3d's `LastFrameAt`), so nothing is drawn twice: about 0.2 M GPU
+  cycles a frame on the RG40XX H. **Mirror Distance** says how far what it
+  mirrors is taken to be; 0 turns it off.
 - **Wear Peaks**: wears needle peaks and knife ridges down, which noise
   and rough heightmaps make and mountains do not have. No summit stays
   steeper than **Steepest Peak** (degrees), nor sharper at its very top

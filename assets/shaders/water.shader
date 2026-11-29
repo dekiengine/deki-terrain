@@ -5,11 +5,16 @@
 //
 //   uParams.x  how rough the surface is, 0 to 1
 //   uParams.y  how long a ripple is, in metres
+//   uParams.z  how far away what it mirrors is taken to be, in metres; 0 to
+//              mirror the sky's colour alone
 //   uColor     the water's own colour
 //
-// The sky it mirrors is the scene's: the ambient light's colour overhead and
-// the haze's colour at the horizon (a Sky gives both). Its own colour is lit
-// by the shading model's light, so it takes shadows and the clouds' shade.
+// It mirrors the scene: the frame before this one (LastFrameAt), looked up
+// where the mirrored line of sight leads, so hills, trees and clouds show
+// in it without being drawn twice. Where that leads off the screen, and on a
+// GPU's first frame, the sky's colour: the ambient light's overhead and the
+// haze's at the horizon (a Sky gives both). Its own colour is lit by the
+// shading model's light, so it takes shadows and the clouds' shade.
 
 float4 Shade(Fragment f)
 {
@@ -38,7 +43,15 @@ float4 Shade(Fragment f)
     const float3 mirrored = reflect(-toEye, n);
     const float3 overhead = uAmbient * 1.5;
     const float3 horizon = uHaze.a > 0.0 ? uHaze.rgb : overhead;
-    const float3 sky = lerp(horizon * 0.85, overhead, saturate(mirrored.y * 1.6));
+    float3 sky = lerp(horizon * 0.85, overhead, saturate(mirrored.y * 1.6));
+    if (uParams.z > 0.0)
+    {
+        // What the mirrored line of sight meets, that far along it. Never
+        // below the water, where a ripple's tilt can send it.
+        const float3 up = float3(mirrored.x, max(mirrored.y, 0.02), mirrored.z);
+        const float4 seen = LastFrameAt(float4(f.position + up * uParams.z, 1.0));
+        sky = lerp(sky, seen.rgb, seen.a);
+    }
 
     // Its own colour, lit as the ground is; the sun's glint where the
     // ripples turn its light to the eye.

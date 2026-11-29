@@ -220,10 +220,19 @@ whose rules lay sand below a Shore Line has a beach round it.
 | Color | The water's own colour, seen looking down into it. |
 | Ripples | How rough the surface is: 0 a still mirror, 1 a breeze's ripples. |
 | Ripple Size | How long a ripple is, in metres. |
+| Mirror Distance | How far away what it mirrors is taken to be, in metres. 0: the sky's colour alone. |
 
-It mirrors the scene's sky (the ambient light overhead, the haze's colour at
-the horizon), more at a grazing angle, and glints towards the strongest
-directional light. It does not mirror the ground or what stands on it.
+It mirrors the scene, more at a grazing angle: the hills, trees and clouds
+round it, and glints towards the strongest directional light. Nothing is
+drawn twice for it: it mirrors the frame before this one (deki-3d's
+`LastFrameAt`), looked up where the mirrored line of sight leads. So what it
+mirrors is what was on the screen. Where that line leads off the screen, as
+when looking down at the water at your feet, it mirrors the sky's colour
+(the ambient light overhead, the haze's at the horizon), as it does on a
+board that draws in software. Things nearer than Mirror Distance sit a
+little off in the mirror; set it to about how far the far shore is. Where
+the display shows the frame through the GPU, what is drawn over the scene (a
+HUD) is in the frame it mirrors too.
 
 ## Height Blend
 

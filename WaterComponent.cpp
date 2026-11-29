@@ -106,8 +106,10 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
             mesh->shader.ptr = nullptr;
             mesh->shader.loadAttempted = false;
         }
-        // uParams: how rough, and how long a ripple is. uColor: its colour.
-        const Deki::Vector3 params(std::min(std::max(ripples, 0.0f), 1.0f), std::max(rippleSize, 0.1f), 0.0f);
+        // uParams: how rough, how long a ripple is, and how far what it
+        // mirrors is. uColor: its colour.
+        const Deki::Vector3 params(std::min(std::max(ripples, 0.0f), 1.0f), std::max(rippleSize, 0.1f),
+                                   std::max(mirrorDistance, 0.0f));
         if (mesh->shaderParams != params)
         {
             mesh->shaderParams = params;

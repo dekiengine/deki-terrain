@@ -20,11 +20,10 @@ namespace DekiTerrain
 /// height, Size across, centred on it; put it where the ground dips below it
 /// and the ground makes its shore. Put it on an object with a Mesh.
 ///
-/// Its shader mirrors the sky more the lower the eye looks across it, shows
-/// its own colour looking down, ripples with the time and glints towards the
-/// sun. It takes the scene's light, shadows, cloud shade and haze as any lit
-/// mesh does. A board drawing in software draws it as a flat sheet of its
-/// colour.
+/// Its shader mirrors the scene more the lower the eye looks across it (the
+/// frame before, so nothing is drawn twice), shows its own colour looking
+/// down, ripples with the time and glints towards the sun. It takes the scene's light, shadows, cloud shade and haze as
+/// any lit mesh does. A board drawing in software draws it as a flat sheet of its colour.
 DEKI_CATEGORY("3D")
 DEKI_DISPLAY_NAME("Water")
 DEKI_DESCRIPTION("A level sheet of water that mirrors the sky and ripples: a lake, a pond, the sea. Put it on an "
@@ -54,6 +53,14 @@ public:
     DEKI_RANGE(0.1f, 100)
     DEKI_EXPORT
     float rippleSize = 3.0f;
+
+    DEKI_TOOLTIP("How far away what the water mirrors is taken to be, in metres: the hills, trees and clouds "
+                 "round it. It mirrors the picture on the screen, so nothing is drawn twice. 0: the sky's "
+                 "colour alone.")
+    DEKI_UNIT(Distance)
+    DEKI_RANGE(0, 100000)
+    DEKI_EXPORT
+    float mirrorDistance = 400.0f;
 
     DEKI_TOOLTIP("The shader that draws it: this package's shaders/water.shader, or your own copy.")
     DEKI_EXPORT
