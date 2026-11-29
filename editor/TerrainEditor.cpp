@@ -454,18 +454,20 @@ public:
             }
             ui.Hint(Tr("A greyscale image in the project: black the lowest ground, white the highest. A 16-bit PNG "
                        "keeps slopes smooth."));
-            ui.FloatField(Tr("Sharpest Peak"), &m_PeakRadius, 1.0f, 1.0f, 100000.0f);
-            if (ui.ActionButton(TrLabel("Round Peaks")))
+            ui.SliderField(Tr("Steepest Peak"), &m_PeakSlope, 20.0f, 80.0f);
+            ui.FloatField(Tr("Sharpest Peak"), &m_PeakRadius, 0.5f, 0.0f, 100000.0f);
+            if (ui.ActionButton(TrLabel("Wear Peaks")))
             {
                 TerrainSource after = m_Source;
-                if (RoundTerrainPeaks(after, m_PeakRadius))
+                if (WearTerrainPeaks(after, m_PeakSlope, m_PeakRadius))
                 {
-                    Change(Tr("Round the terrain's peaks"), projectPath, relative, m_Bytes, after);
+                    Change(Tr("Wear the terrain's peaks"), projectPath, relative, m_Bytes, after);
                     m_Loaded.clear();
                 }
             }
-            ui.Hint(Tr("Wears needle peaks and knife ridges down: no summit stays sharper than a dome of this "
-                       "radius. Slopes and valleys stay as they are."));
+            ui.Hint(Tr("Wears needle peaks and knife ridges down, as mountains have none: no summit stays steeper "
+                       "than Steepest Peak, in degrees, nor sharper at its top than a dome of Sharpest Peak's "
+                       "radius. Peaks keep their points and ridges; gentler ground stays as it is."));
         }
 
         if (ui.SectionHeader(Tr("Layers")))
@@ -1140,7 +1142,8 @@ private:
     std::vector<uint8_t> m_Bytes;
     TerrainSource m_Source;
     TerrainSource m_Edit;  // the fields being edited, applied by their buttons
-    float m_PeakRadius = 30.0f;  // Round Peaks: the sharpest summit it leaves
+    float m_PeakSlope = 50.0f;  // Wear Peaks: the steepest summit it leaves, in degrees
+    float m_PeakRadius = 4.0f;  // and the sharpest, a dome's radius
     std::string m_Error;
     AssetPicker m_Picker;
     TerrainHeights m_Heights;  // m_Source's, for finding the ground under the mouse
@@ -1187,7 +1190,8 @@ public:
 "bakeGrain":{"type":"boolean"},
 "heightBlend":{"type":"number","description":"0 to 1: layers meet by their photos' height, a ragged edge rather than a fade"},
 "photoSpan":{"type":"number","description":"Metres a photo spans on the ground (the shader's uParams.x), for heightBlend"},
-"roundPeaks":{"type":"number","description":"Metres: no summit stays sharper than a dome of this radius (0: as made)"},
+"peakSlope":{"type":"number","description":"Degrees: no summit stays steeper (0: as made)"},
+"peakRadius":{"type":"number","description":"Metres: no summit stays sharper at its top than a dome of this radius (0: as made)"},
 "generator":{"type":"object","description":"seed, mountains, features, warp, erosion, erodeSteps"},
 "rules":{"type":"object","description":"snowLine, shoreLine, bareEarth, and the layer each lays: ground, earth, rock, snow, sand (-1 none)"}},
 "required":["path"]})JSON";
@@ -1262,10 +1266,12 @@ public:
                 return false;
             }
         }
-        if (const float radius = args.value("roundPeaks", 0.0f);
-            radius > 0.0f && (!RoundTerrainPeaks(s, radius) || !PaintTerrainByRules(s)))
+        const float peakSlope = args.value("peakSlope", 0.0f);
+        const float peakRadius = args.value("peakRadius", 0.0f);
+        if ((peakSlope > 0.0f || peakRadius > 0.0f) &&
+            (!WearTerrainPeaks(s, peakSlope, peakRadius) || !PaintTerrainByRules(s)))
         {
-            error = "the terrain's peaks could not be rounded";
+            error = "the terrain's peaks could not be worn";
             return false;
         }
         const std::string relative = args["path"].get<std::string>();
@@ -1296,31 +1302,33 @@ public:
 
 REGISTER_EDITOR(CreateTerrainTool)
 
-class RoundTerrainPeaksTool : public CliTool
+class WearTerrainPeaksTool : public CliTool
 {
 public:
-    const char* GetToolName() const override { return "terrain_round_peaks"; }
+    const char* GetToolName() const override { return "terrain_wear_peaks"; }
     const char* GetToolDescription() const override
     {
-        return "Round a .terrain file's summits: none stays sharper than a dome of the radius given, so needle "
-               "peaks go and slopes and valleys stay. Lays the layers by the rules again unless told not to.";
+        return "Wear a .terrain file's summits down: none stays steeper than the slope given, nor sharper at its "
+               "top than a dome of the radius given, so needle peaks go and peaks keep their points and ridges. "
+               "Lays the layers by the rules again unless told not to.";
     }
     const char* GetInputSchema() const override
     {
         return R"JSON({"type":"object","properties":{
 "path":{"type":"string","description":"Project-relative, e.g. assets/terrains/ground.terrain"},
-"radius":{"type":"number","description":"Metres: the sharpest summit left is a dome of this radius"},
+"steepest":{"type":"number","description":"Degrees: no summit stays steeper (0: leave slopes)"},
+"radius":{"type":"number","description":"Metres: no summit stays sharper at its top than a dome of this radius (0: leave tops)"},
 "repaint":{"type":"boolean","description":"Lay the layers by the rules again (default true)"}},
-"required":["path","radius"]})JSON";
+"required":["path"]})JSON";
     }
 
     bool Run(const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
              std::string& error) override
     {
         const json args = json::parse(argsJson, nullptr, false);
-        if (!args.is_object() || !args.contains("path") || !args.contains("radius"))
+        if (!args.is_object() || !args.contains("path"))
         {
-            error = "path and radius are required";
+            error = "path is required";
             return false;
         }
         const std::string relative = args["path"].get<std::string>();
@@ -1332,7 +1340,7 @@ public:
             error = relative + ": " + (error.empty() ? "could not be read" : error);
             return false;
         }
-        if (!RoundTerrainPeaks(s, args.value("radius", 0.0f)) ||
+        if (!WearTerrainPeaks(s, args.value("steepest", 0.0f), args.value("radius", 0.0f)) ||
             (args.value("repaint", true) && !PaintTerrainByRules(s)))
         {
             error = "the terrain could not be made";
@@ -1356,7 +1364,7 @@ public:
     }
 };
 
-REGISTER_EDITOR(RoundTerrainPeaksTool)
+REGISTER_EDITOR(WearTerrainPeaksTool)
 
 // ---------------------------------------------------------------------------
 // The bake, for the editor's cache and for each build

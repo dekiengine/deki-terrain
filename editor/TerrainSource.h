@@ -76,8 +76,9 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
 /// and height into its heights.
 bool GenerateTerrainHeights(TerrainSource& source);
 
-/// Rounds the summits of its heights (RoundPeaks), `radius` in its units.
-bool RoundTerrainPeaks(TerrainSource& source, float radius);
+/// Wears down the summits of its heights (WearPeaks): `steepest` in degrees,
+/// `radius` in its units.
+bool WearTerrainPeaks(TerrainSource& source, float steepest, float radius);
 
 /// Lays the weights by source.rules over its heights.
 bool PaintTerrainByRules(TerrainSource& source);

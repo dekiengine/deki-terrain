@@ -152,7 +152,7 @@ TEST(TerrainGenerator, PackedPiecesOwnTheirCorners)
     EXPECT_EQ(next, packed.VertexCount());
 }
 
-TEST(TerrainGenerator, RoundPeaksWearsANeedleAndLeavesAHill)
+TEST(TerrainGenerator, WearPeaksTakesANeedleAndLeavesAHill)
 {
     // A broad hill with a needle on it, 2 m a cell.
     const int n = 129;
@@ -174,7 +174,7 @@ TEST(TerrainGenerator, RoundPeaksWearsANeedleAndLeavesAHill)
     const size_t needle = static_cast<size_t>(40) * n + 90;
     made[needle] += 30.0f;
     std::vector<float> rounded = made;
-    ASSERT_TRUE(DekiTerrain::RoundPeaks(rounded.data(), n, size, 50.0f));
+    ASSERT_TRUE(DekiTerrain::WearPeaks(rounded.data(), n, size, 0.0f, 50.0f));
     // The needle is gone, to within what a dome of 50 m allows over a cell.
     EXPECT_LT(rounded[needle], hill(90, 40) + 0.5f);
     for (int z = 0; z < n; ++z)
@@ -190,10 +190,62 @@ TEST(TerrainGenerator, RoundPeaksWearsANeedleAndLeavesAHill)
             }
         }
     }
-    // No radius: as it was.
+    // Neither a slope nor a radius: as it was.
     std::vector<float> same = made;
-    ASSERT_TRUE(DekiTerrain::RoundPeaks(same.data(), n, size, 0.0f));
+    ASSERT_TRUE(DekiTerrain::WearPeaks(same.data(), n, size, 0.0f, 0.0f));
     EXPECT_EQ(same, made);
+}
+
+TEST(TerrainGenerator, WearPeaksLeavesNoSummitSteeper)
+{
+    // Two peaks, 2 m a cell: one of 70 degrees and one of 30.
+    const int n = 129;
+    const float size = 256.0f;
+    const float cell = 2.0f;
+    std::vector<float> made(static_cast<size_t>(n) * n);
+    const auto cone = [&](int x, int z, int cx, int cz, float top, float degrees)
+    {
+        const float d = std::sqrt(static_cast<float>((x - cx) * (x - cx) + (z - cz) * (z - cz))) * cell;
+        return std::max(0.0f, top - d * std::tan(degrees * 3.14159265f / 180.0f));
+    };
+    for (int z = 0; z < n; ++z)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            made[static_cast<size_t>(z) * n + x] =
+                std::max(cone(x, z, 40, 64, 80.0f, 70.0f), cone(x, z, 96, 64, 30.0f, 30.0f));
+        }
+    }
+    std::vector<float> worn = made;
+    ASSERT_TRUE(DekiTerrain::WearPeaks(worn.data(), n, size, 45.0f, 0.0f));
+    const float most = std::tan(45.0f * 3.14159265f / 180.0f) * cell;
+    for (int z = 0; z < n; ++z)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            const size_t i = static_cast<size_t>(z) * n + x;
+            EXPECT_LE(worn[i], made[i] + 1e-3f);
+            if (x + 1 < n)
+            {
+                ASSERT_LE(std::fabs(worn[i] - worn[i + 1]), most + 1e-3f) << x << ", " << z;
+            }
+            if (z + 1 < n)
+            {
+                ASSERT_LE(std::fabs(worn[i] - worn[i + n]), most + 1e-3f) << x << ", " << z;
+            }
+            // The gentle peak, and the ground away from the steep one, as they were.
+            if (x > 70)
+            {
+                ASSERT_NEAR(worn[i], made[i], 1e-3f) << x << ", " << z;
+            }
+        }
+    }
+    // The steep one is lower, and still comes to a point: its top stands
+    // above the corner beside it by the slope it was worn to.
+    const size_t top = static_cast<size_t>(64) * n + 40;
+    EXPECT_LT(worn[top], 40.0f);
+    EXPECT_GT(worn[top], 5.0f);
+    EXPECT_NEAR(worn[top] - worn[top + 1], most, 0.05f);
 }
 
 TEST(TerrainGenerator, MeshIsWellFormed)

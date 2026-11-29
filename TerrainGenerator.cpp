@@ -433,20 +433,73 @@ bool HeightsFromSamples(const uint16_t* samples, int32_t resolution, float size,
     return true;
 }
 
-bool RoundPeaks(float* heights, int32_t resolution, float size, float radius)
+bool WearPeaks(float* heights, int32_t resolution, float size, float steepest, float radius)
 {
     const int n = resolution;
-    if (!heights || n < 2 || radius <= 0.0f || size <= 0.0f)
+    if (!heights || n < 2 || size <= 0.0f)
     {
         return true;
     }
     const size_t count = static_cast<size_t>(n) * n;
+    const float cell = size / static_cast<float>(n - 1);
+    const auto at = [&](int x, int z) -> float& { return heights[static_cast<size_t>(z) * n + x]; };
+
+    if (steepest > 0.0f && steepest < 89.0f)
+    {
+        // A cone of that slope held point up under the ground, everywhere it
+        // fits: what it cannot reach into, a spike or a blade steeper than
+        // it, is worn off, and what is left there is the cone's own slope.
+        // First the ground lowered by the cone held point down on it, then
+        // raised again by the cone point up: each two sweeps, a height taken
+        // from the ones before it, then from the ones after (a chamfer, so
+        // the cone has eight sides).
+        const float side = std::tan(steepest * 3.14159265f / 180.0f) * cell;
+        const float diagonal = side * 1.41421356f;
+        for (int raise = 0; raise < 2; ++raise)
+        {
+            const auto take = [&](float& into, int x, int z, float step)
+            {
+                if (x < 0 || z < 0 || x >= n || z >= n)
+                {
+                    return;
+                }
+                into = raise ? std::max(into, at(x, z) - step) : std::min(into, at(x, z) + step);
+            };
+            for (int z = 0; z < n; ++z)
+            {
+                for (int x = 0; x < n; ++x)
+                {
+                    float& h = at(x, z);
+                    take(h, x - 1, z, side);
+                    take(h, x, z - 1, side);
+                    take(h, x - 1, z - 1, diagonal);
+                    take(h, x + 1, z - 1, diagonal);
+                }
+            }
+            for (int z = n - 1; z >= 0; --z)
+            {
+                for (int x = n - 1; x >= 0; --x)
+                {
+                    float& h = at(x, z);
+                    take(h, x + 1, z, side);
+                    take(h, x, z + 1, side);
+                    take(h, x + 1, z + 1, diagonal);
+                    take(h, x - 1, z + 1, diagonal);
+                }
+            }
+        }
+    }
+    if (radius <= 0.0f)
+    {
+        return true;
+    }
+
     Deki::Buffer<float> scratch;
     Deki::Buffer<float> line;
     if (!scratch.Allocate(static_cast<size_t>(n), Deki::Memory::External) ||
         !line.Allocate(static_cast<size_t>(n), Deki::Memory::External))
     {
-        DEKI_LOG_ERROR("deki-terrain: no room to round the peaks of %d x %d heights", n, n);
+        DEKI_LOG_ERROR("deki-terrain: no room to wear the peaks of %d x %d heights", n, n);
         return false;
     }
     float lowest = heights[0];
@@ -456,25 +509,23 @@ bool RoundPeaks(float* heights, int32_t resolution, float size, float radius)
         lowest = std::min(lowest, heights[i]);
         highest = std::max(highest, heights[i]);
     }
-    // A dome of `radius` drops d * d / (2 * radius) at a distance d from its
-    // top. Past where that is the whole ground's height, nothing reaches.
-    const float cell = size / static_cast<float>(n - 1);
+    // The same with a dome: one of `radius` drops d * d / (2 * radius) at a
+    // distance d from its top. Past where that is the whole ground's height,
+    // nothing reaches. Along x, then along z, which for a dome is the same
+    // as both at once.
     const float fall = cell * cell / (2.0f * radius);
     const int reach = std::min(n - 1, static_cast<int>(std::sqrt(std::max(highest - lowest, 0.0f) / fall)) + 1);
-    // The ground worn down by the dome held upside down under it (`wear`),
-    // or built back up by the dome set on it: along x, then along z, which
-    // for a dome is the same as both at once.
-    const auto sweep = [&](bool wear)
+    const auto sweep = [&](bool lower)
     {
         for (int axis = 0; axis < 2; ++axis)
         {
             const size_t stride = axis == 0 ? 1 : static_cast<size_t>(n);
             for (int row = 0; row < n; ++row)
             {
-                float* at = heights + (axis == 0 ? static_cast<size_t>(row) * n : static_cast<size_t>(row));
+                float* start = heights + (axis == 0 ? static_cast<size_t>(row) * n : static_cast<size_t>(row));
                 for (int i = 0; i < n; ++i)
                 {
-                    line[i] = at[static_cast<size_t>(i) * stride];
+                    line[i] = start[static_cast<size_t>(i) * stride];
                 }
                 for (int i = 0; i < n; ++i)
                 {
@@ -484,13 +535,13 @@ bool RoundPeaks(float* heights, int32_t resolution, float size, float radius)
                     for (int j = from; j <= to; ++j)
                     {
                         const float drop = fall * static_cast<float>((j - i) * (j - i));
-                        best = wear ? std::min(best, line[j] + drop) : std::max(best, line[j] - drop);
+                        best = lower ? std::min(best, line[j] + drop) : std::max(best, line[j] - drop);
                     }
                     scratch[i] = best;
                 }
                 for (int i = 0; i < n; ++i)
                 {
-                    at[static_cast<size_t>(i) * stride] = scratch[i];
+                    start[static_cast<size_t>(i) * stride] = scratch[i];
                 }
             }
         }

@@ -129,13 +129,15 @@ DEKI_TERRAIN_API int32_t ChunkedResolution(int32_t resolution);
 /// when there is no memory for them.
 DEKI_TERRAIN_API bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& out);
 
-/// Rounds the summits of `resolution` x `resolution` heights across `size`:
-/// none stays sharper than a dome of `radius` (a paraboloid dropping
-/// d * d / (2 * radius) at a distance d from its top). Needle peaks and knife
-/// ridges, which noise makes and mountains do not have, are worn down to it;
-/// slopes, valleys and anything broader are left as they are, and nothing is
-/// raised. False when there is no memory for it.
-DEKI_TERRAIN_API bool RoundPeaks(float* heights, int32_t resolution, float size, float radius);
+/// Wears down the summits of `resolution` x `resolution` heights across
+/// `size`: the needle peaks and knife ridges that noise makes and mountains
+/// do not have. None stays steeper than `steepest` degrees, as a cone of
+/// that slope fits under it, nor sharper at its very top than a dome of
+/// `radius` (a paraboloid dropping d * d / (2 * radius) at a distance d).
+/// A peak keeps its point and its ridges; ground no steeper and no sharper
+/// is left as it is, and nothing is raised. 0 leaves either out. False when
+/// there is no memory for it.
+DEKI_TERRAIN_API bool WearPeaks(float* heights, int32_t resolution, float size, float steepest, float radius);
 
 /// The mesh that draws `heights`, its colours grey shade until
 /// ColourTerrainMesh. `holes`, when given, is a byte a cell

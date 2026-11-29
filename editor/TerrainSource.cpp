@@ -276,9 +276,9 @@ bool GenerateTerrainHeights(TerrainSource& source)
     return true;
 }
 
-bool RoundTerrainPeaks(TerrainSource& source, float radius)
+bool WearTerrainPeaks(TerrainSource& source, float steepest, float radius)
 {
-    if (radius <= 0.0f || source.height <= 0.0f)
+    if ((steepest <= 0.0f && radius <= 0.0f) || source.height <= 0.0f)
     {
         return true;
     }
@@ -292,7 +292,7 @@ bool RoundTerrainPeaks(TerrainSource& source, float radius)
     {
         heights[i] = static_cast<float>(source.heights[i]) * scale;
     }
-    if (!RoundPeaks(heights.Data(), source.resolution, source.size, radius))
+    if (!WearPeaks(heights.Data(), source.resolution, source.size, steepest, radius))
     {
         return false;
     }
