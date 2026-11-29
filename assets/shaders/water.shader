@@ -19,8 +19,8 @@
 //              stands above the water. Not given in the deep.
 //   uTexture2  the ripples, an image that repeats: which way the surface
 //              tilts (rg, half for level), the net of light ripples gather
-//              on the bed, which also breaks the foam up along the shore
-//              (b), and where a breeze ruffles it (a)
+//              on the bed (b), and where a breeze ruffles it, which also
+//              sets the foam along the shore out of step (a)
 //
 // It mirrors the scene's mirror image (deki-3d's uMirror), which is drawn
 // for it before the frame, at half the frame's size: the hills, trees and
@@ -144,13 +144,13 @@ float4 Shade(Fragment f)
     // laps up the beach, as far as the sheet lies, and draws back, a little
     // out of step along the shore; the ground it leaves is wet (the
     // terrain's shader darkens it along the water line).
-    const float lap = 0.5 + 0.5 * sin(t * 0.8 + first.b * 5.0 + second.b * 3.0);
+    const float lap = 0.5 + 0.5 * sin(t * 0.8 + first.a * 5.0 + second.a * 3.0);
     const float reach = depth - kSwash * (1.0 - lap);
     // It comes in with its depth, so it and the ground run into each other.
     const float covers = saturate(reach / kFilm);
     // Foam along its edge: a broken line, widest as the water runs up
     // the beach and thinning out as it draws back.
     const float edge = saturate(reach * 30.0) * saturate(1.0 - reach / (0.03 + 0.06 * lap));
-    const float foam = edge * (0.35 + 0.6 * first.b) * (0.35 + 0.65 * lap);
+    const float foam = edge * (0.3 + 0.5 * first.a) * (0.35 + 0.65 * lap);
     return float4(lerp(water, f.light * 0.95, foam), max(covers, foam));
 }
