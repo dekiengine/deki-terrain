@@ -1142,8 +1142,8 @@ private:
     std::vector<uint8_t> m_Bytes;
     TerrainSource m_Source;
     TerrainSource m_Edit;  // the fields being edited, applied by their buttons
-    float m_PeakSlope = 50.0f;  // Wear Peaks: the steepest summit it leaves, in degrees
-    float m_PeakRadius = 4.0f;  // and the sharpest, a dome's radius
+    float m_PeakSlope = 60.0f;  // Wear Peaks: the steepest summit it leaves, in degrees
+    float m_PeakRadius = 2.0f;  // and the sharpest, a dome's radius
     std::string m_Error;
     AssetPicker m_Picker;
     TerrainHeights m_Heights;  // m_Source's, for finding the ground under the mouse
