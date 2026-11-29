@@ -276,6 +276,33 @@ bool GenerateTerrainHeights(TerrainSource& source)
     return true;
 }
 
+bool RoundTerrainPeaks(TerrainSource& source, float radius)
+{
+    if (radius <= 0.0f || source.height <= 0.0f)
+    {
+        return true;
+    }
+    Deki::Buffer<float> heights;
+    if (!heights.Allocate(source.heights.size(), Deki::Memory::External))
+    {
+        return false;
+    }
+    const float scale = source.height / 65535.0f;
+    for (size_t i = 0; i < source.heights.size(); ++i)
+    {
+        heights[i] = static_cast<float>(source.heights[i]) * scale;
+    }
+    if (!RoundPeaks(heights.Data(), source.resolution, source.size, radius))
+    {
+        return false;
+    }
+    for (size_t i = 0; i < source.heights.size(); ++i)
+    {
+        source.heights[i] = static_cast<uint16_t>(std::clamp(heights[i] / scale + 0.5f, 0.0f, 65535.0f));
+    }
+    return true;
+}
+
 bool PaintTerrainByRules(TerrainSource& source)
 {
     TerrainHeights heights;

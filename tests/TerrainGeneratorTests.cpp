@@ -152,6 +152,50 @@ TEST(TerrainGenerator, PackedPiecesOwnTheirCorners)
     EXPECT_EQ(next, packed.VertexCount());
 }
 
+TEST(TerrainGenerator, RoundPeaksWearsANeedleAndLeavesAHill)
+{
+    // A broad hill with a needle on it, 2 m a cell.
+    const int n = 129;
+    const float size = 256.0f;
+    std::vector<float> made(static_cast<size_t>(n) * n);
+    const auto hill = [&](int x, int z)
+    {
+        const float dx = static_cast<float>(x - 64) * 2.0f;
+        const float dz = static_cast<float>(z - 64) * 2.0f;
+        return 60.0f - (dx * dx + dz * dz) / (2.0f * 400.0f);  // a dome of 400 m
+    };
+    for (int z = 0; z < n; ++z)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            made[static_cast<size_t>(z) * n + x] = hill(x, z);
+        }
+    }
+    const size_t needle = static_cast<size_t>(40) * n + 90;
+    made[needle] += 30.0f;
+    std::vector<float> rounded = made;
+    ASSERT_TRUE(DekiTerrain::RoundPeaks(rounded.data(), n, size, 50.0f));
+    // The needle is gone, to within what a dome of 50 m allows over a cell.
+    EXPECT_LT(rounded[needle], hill(90, 40) + 0.5f);
+    for (int z = 0; z < n; ++z)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            const size_t i = static_cast<size_t>(z) * n + x;
+            // Nothing is raised, and the hill, broader than the dome, is as it was.
+            EXPECT_LE(rounded[i], made[i] + 1e-3f);
+            if (i != needle)
+            {
+                ASSERT_NEAR(rounded[i], made[i], 0.05f) << x << ", " << z;
+            }
+        }
+    }
+    // No radius: as it was.
+    std::vector<float> same = made;
+    ASSERT_TRUE(DekiTerrain::RoundPeaks(same.data(), n, size, 0.0f));
+    EXPECT_EQ(same, made);
+}
+
 TEST(TerrainGenerator, MeshIsWellFormed)
 {
     const TerrainSpec spec = Small();

@@ -39,6 +39,13 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
 
 ### Added
+- **Round Peaks**: wears needle peaks and knife ridges down, which noise
+  and rough heightmaps make and mountains do not have. No summit stays
+  sharper than a dome of the radius given; slopes, valleys and broader
+  ground are left as they are and nothing is raised. In a terrain's Ground
+  section (**Sharpest Peak**, **Round Peaks**, undoable), as `roundPeaks` in
+  the `terrain_create` tool, and on a terrain already made with the
+  `terrain_round_peaks` tool. `RoundPeaks` in `TerrainGenerator.h`.
 - **Water**: a level sheet of water for a lake, a pond or the sea, beside a
   Mesh. It mirrors the sky more the lower the eye looks across it, shows its
   own colour looking down, ripples and glints towards the sun, and takes the

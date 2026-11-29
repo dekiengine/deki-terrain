@@ -433,6 +433,73 @@ bool HeightsFromSamples(const uint16_t* samples, int32_t resolution, float size,
     return true;
 }
 
+bool RoundPeaks(float* heights, int32_t resolution, float size, float radius)
+{
+    const int n = resolution;
+    if (!heights || n < 2 || radius <= 0.0f || size <= 0.0f)
+    {
+        return true;
+    }
+    const size_t count = static_cast<size_t>(n) * n;
+    Deki::Buffer<float> scratch;
+    Deki::Buffer<float> line;
+    if (!scratch.Allocate(static_cast<size_t>(n), Deki::Memory::External) ||
+        !line.Allocate(static_cast<size_t>(n), Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room to round the peaks of %d x %d heights", n, n);
+        return false;
+    }
+    float lowest = heights[0];
+    float highest = heights[0];
+    for (size_t i = 1; i < count; ++i)
+    {
+        lowest = std::min(lowest, heights[i]);
+        highest = std::max(highest, heights[i]);
+    }
+    // A dome of `radius` drops d * d / (2 * radius) at a distance d from its
+    // top. Past where that is the whole ground's height, nothing reaches.
+    const float cell = size / static_cast<float>(n - 1);
+    const float fall = cell * cell / (2.0f * radius);
+    const int reach = std::min(n - 1, static_cast<int>(std::sqrt(std::max(highest - lowest, 0.0f) / fall)) + 1);
+    // The ground worn down by the dome held upside down under it (`wear`),
+    // or built back up by the dome set on it: along x, then along z, which
+    // for a dome is the same as both at once.
+    const auto sweep = [&](bool wear)
+    {
+        for (int axis = 0; axis < 2; ++axis)
+        {
+            const size_t stride = axis == 0 ? 1 : static_cast<size_t>(n);
+            for (int row = 0; row < n; ++row)
+            {
+                float* at = heights + (axis == 0 ? static_cast<size_t>(row) * n : static_cast<size_t>(row));
+                for (int i = 0; i < n; ++i)
+                {
+                    line[i] = at[static_cast<size_t>(i) * stride];
+                }
+                for (int i = 0; i < n; ++i)
+                {
+                    float best = line[i];
+                    const int from = std::max(0, i - reach);
+                    const int to = std::min(n - 1, i + reach);
+                    for (int j = from; j <= to; ++j)
+                    {
+                        const float drop = fall * static_cast<float>((j - i) * (j - i));
+                        best = wear ? std::min(best, line[j] + drop) : std::max(best, line[j] - drop);
+                    }
+                    scratch[i] = best;
+                }
+                for (int i = 0; i < n; ++i)
+                {
+                    at[static_cast<size_t>(i) * stride] = scratch[i];
+                }
+            }
+        }
+    };
+    sweep(true);
+    sweep(false);
+    return true;
+}
+
 bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uint8_t* holes)
 {
     const int n = heights.resolution;

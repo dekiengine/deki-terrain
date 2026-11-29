@@ -454,6 +454,18 @@ public:
             }
             ui.Hint(Tr("A greyscale image in the project: black the lowest ground, white the highest. A 16-bit PNG "
                        "keeps slopes smooth."));
+            ui.FloatField(Tr("Sharpest Peak"), &m_PeakRadius, 1.0f, 1.0f, 100000.0f);
+            if (ui.ActionButton(TrLabel("Round Peaks")))
+            {
+                TerrainSource after = m_Source;
+                if (RoundTerrainPeaks(after, m_PeakRadius))
+                {
+                    Change(Tr("Round the terrain's peaks"), projectPath, relative, m_Bytes, after);
+                    m_Loaded.clear();
+                }
+            }
+            ui.Hint(Tr("Wears needle peaks and knife ridges down: no summit stays sharper than a dome of this "
+                       "radius. Slopes and valleys stay as they are."));
         }
 
         if (ui.SectionHeader(Tr("Layers")))
@@ -1128,6 +1140,7 @@ private:
     std::vector<uint8_t> m_Bytes;
     TerrainSource m_Source;
     TerrainSource m_Edit;  // the fields being edited, applied by their buttons
+    float m_PeakRadius = 30.0f;  // Round Peaks: the sharpest summit it leaves
     std::string m_Error;
     AssetPicker m_Picker;
     TerrainHeights m_Heights;  // m_Source's, for finding the ground under the mouse
@@ -1174,6 +1187,7 @@ public:
 "bakeGrain":{"type":"boolean"},
 "heightBlend":{"type":"number","description":"0 to 1: layers meet by their photos' height, a ragged edge rather than a fade"},
 "photoSpan":{"type":"number","description":"Metres a photo spans on the ground (the shader's uParams.x), for heightBlend"},
+"roundPeaks":{"type":"number","description":"Metres: no summit stays sharper than a dome of this radius (0: as made)"},
 "generator":{"type":"object","description":"seed, mountains, features, warp, erosion, erodeSteps"},
 "rules":{"type":"object","description":"snowLine, shoreLine, bareEarth, and the layer each lays: ground, earth, rock, snow, sand (-1 none)"}},
 "required":["path"]})JSON";
@@ -1248,6 +1262,12 @@ public:
                 return false;
             }
         }
+        if (const float radius = args.value("roundPeaks", 0.0f);
+            radius > 0.0f && (!RoundTerrainPeaks(s, radius) || !PaintTerrainByRules(s)))
+        {
+            error = "the terrain's peaks could not be rounded";
+            return false;
+        }
         const std::string relative = args["path"].get<std::string>();
         std::vector<uint8_t> bytes;
         if (!EncodeTerrainSource(s, bytes) ||
@@ -1275,6 +1295,68 @@ public:
 };
 
 REGISTER_EDITOR(CreateTerrainTool)
+
+class RoundTerrainPeaksTool : public CliTool
+{
+public:
+    const char* GetToolName() const override { return "terrain_round_peaks"; }
+    const char* GetToolDescription() const override
+    {
+        return "Round a .terrain file's summits: none stays sharper than a dome of the radius given, so needle "
+               "peaks go and slopes and valleys stay. Lays the layers by the rules again unless told not to.";
+    }
+    const char* GetInputSchema() const override
+    {
+        return R"JSON({"type":"object","properties":{
+"path":{"type":"string","description":"Project-relative, e.g. assets/terrains/ground.terrain"},
+"radius":{"type":"number","description":"Metres: the sharpest summit left is a dome of this radius"},
+"repaint":{"type":"boolean","description":"Lay the layers by the rules again (default true)"}},
+"required":["path","radius"]})JSON";
+    }
+
+    bool Run(const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
+             std::string& error) override
+    {
+        const json args = json::parse(argsJson, nullptr, false);
+        if (!args.is_object() || !args.contains("path") || !args.contains("radius"))
+        {
+            error = "path and radius are required";
+            return false;
+        }
+        const std::string relative = args["path"].get<std::string>();
+        const std::string absolute = (fs::path(context.projectPath) / relative).string();
+        std::vector<uint8_t> bytes;
+        TerrainSource s;
+        if (!ReadBytes(absolute, bytes) || !DecodeTerrainSource(bytes.data(), bytes.size(), s, error))
+        {
+            error = relative + ": " + (error.empty() ? "could not be read" : error);
+            return false;
+        }
+        if (!RoundTerrainPeaks(s, args.value("radius", 0.0f)) ||
+            (args.value("repaint", true) && !PaintTerrainByRules(s)))
+        {
+            error = "the terrain could not be made";
+            return false;
+        }
+        if (!EncodeTerrainSource(s, bytes) || !WriteBytes(absolute, bytes.data(), bytes.size()))
+        {
+            error = "could not write " + relative;
+            return false;
+        }
+        if (context.refreshAsset)
+        {
+            context.refreshAsset(relative);
+        }
+        if (Deki::AssetManager* assets = Deki::AssetManager::Get())
+        {
+            assets->AdvanceEpoch();
+        }
+        resultJson = json{ { "path", relative }, { "guid", AssetDatabase::AssetPathToGUID(relative) } }.dump();
+        return true;
+    }
+};
+
+REGISTER_EDITOR(RoundTerrainPeaksTool)
 
 // ---------------------------------------------------------------------------
 // The bake, for the editor's cache and for each build
