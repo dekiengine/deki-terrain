@@ -87,13 +87,15 @@ private:
     /// Everything below, when what it is made from has changed. False when
     /// there is no memory for the sheet.
     bool Refresh();
-    /// Makes room for a sheet `across` metres wide: a grid, so the light and
-    /// the haze worked out at its corners follow it into the distance.
-    bool Build(float across);
-    /// Makes the sheet in its two parts: none over ground that stands above
-    /// the water, the deep (deeper than `solidFrom` all over a cell) solid,
-    /// the rest laid over the ground.
-    void BuildParts(float solidFrom);
+    /// Sets the bounds of a sheet `across` metres wide.
+    void Build(float across);
+    /// Makes the sheet, a grid so the light and the haze worked out at its
+    /// corners follow it into the distance, in its three parts: none over
+    /// ground that stands above the water; the film at the water's edge,
+    /// laid over the ground; the shallows, solid, where the bed shows as
+    /// water.shader draws it; and the deep (deeper than `solidFrom` all over
+    /// a cell), solid. False when there is no memory for it.
+    bool BuildParts(float solidFrom);
     /// Makes the image of the ripples (water.shader's uTexture2), once.
     bool BuildWaves();
     /// Makes the image of how deep the water is over the scene's Terrain
@@ -101,14 +103,23 @@ private:
     void RefreshDepth();
 
     Deki3D::Mesh3D m_Mesh;
-    Deki3D::Submesh3D m_Parts[2];
-    Deki3D::Material3D m_Materials[2];
+    Deki3D::Submesh3D m_Parts[3];
+    Deki3D::Material3D m_Materials[3];
     Deki::Buffer<Deki3D::VertexPNTC> m_Vertices;
     Deki::Buffer<uint16_t> m_Indices;
     Deki::Buffer<uint16_t> m_CornerAt;  // while a part is made: where each corner of the grid is in it
+    Deki::Buffer<int8_t> m_CellPart;    // while the parts are made: each cell's, -1 for none
     float m_Built = 0.0f;
-    // How deep the water is across the sheet (water.shader's uTexture1).
+    // How deep the water is across the Terrain (water.shader's uTexture1),
+    // laid as the ground map is, so one place on the ground reads both.
     Deki3D::Texture3D m_Depth;
+    // The bed's colour for a Terrain without a ground map: sand, one texel.
+    Deki3D::Texture3D m_Sand;
+    // The Terrain's size, and where the sheet's middle is from the ground's;
+    // a size of 0 with no Terrain.
+    float m_GroundSize = 0.0f;
+    float m_GroundX = 0.0f;
+    float m_GroundZ = 0.0f;
     Deki::Buffer<uint8_t> m_DepthPixels;
     uint64_t m_DepthOf = 0;  // what it was made from; 0 for nothing
     uint64_t m_PartsOf = 0;  // what the parts were made from; 0 for nothing

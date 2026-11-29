@@ -6,6 +6,16 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- **Water costs much less to draw, and runs into the ground at its
+  edge**: it draws the bed under it itself, from the Terrain's ground map,
+  and is solid, so a GPU need not draw the ground there; only a film at the
+  very edge (the last 30 cm of depth) is laid over the ground, and fades
+  into it. The wide band of foam is a faint thin line. No shadow falls on
+  the water (what it mirrors hides one), and its three parts, the film, the
+  shallows and the deep, each have a program with only their own code
+  (deki-3d's `uVariant`). The bed is lost to sight at three times Clear
+  Depth, not 4.6. With a lake filling the screen the RG40XX H went from 37
+  frames a second to 50 in the shallows and 60 over open water.
 - **No skirts under the ground**: pieces no longer hang a wall below their
   edges to hide cracks. A line between two pieces is drawn from the same
   corners at every level, one in four (`kEdgeStep`), so the pieces meet

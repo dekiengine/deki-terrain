@@ -18,10 +18,16 @@ namespace DekiTerrain
 namespace
 {
 // Cells to a side of the sheet.
-constexpr int kCells = 64;
-// Its two parts, each a material: near the shore, and the deep.
+constexpr int kCells = 128;
+// Its three parts, each a material: the film at the water's edge, the
+// shallows, and the deep.
 constexpr uint16_t kShore = 0;
-constexpr uint16_t kDeep = 1;
+constexpr uint16_t kShallow = 1;
+constexpr uint16_t kDeep = 2;
+constexpr int kParts = 3;
+// How deep the film at the edge goes, in metres: water.shader fades the
+// water in over it.
+constexpr float kFilm = 0.3f;
 // The deepest the depth image tells apart, in metres, and its most texels to a side.
 constexpr float kDeepest = 16.0f;
 // The ripples' image: its side, a power of two.
@@ -80,36 +86,37 @@ WaterComponent::WaterComponent()
     m_Mesh.layout = Deki3D::LayoutPNTC();
     m_Mesh.indexBytes = 2;
     m_Mesh.submeshes = m_Parts;
-    m_Mesh.submeshCount = 2;
-    m_Parts[kShore].materialIndex = kShore;
-    m_Parts[kDeep].materialIndex = kDeep;
+    m_Mesh.submeshCount = kParts;
+    for (uint16_t part = 0; part < kParts; ++part)
+    {
+        m_Parts[part].materialIndex = part;
+        // water.shader's uVariant: each part's own way through it.
+        m_Materials[part].shaderVariant = static_cast<uint8_t>(part);
+    }
     for (Deki3D::Material3D& material : m_Materials)
     {
         material.shading = Deki3D::ShadingModel::VertexLit;
     }
-    // Near the shore it is laid over the ground under it, which shows
-    // through the shallows, and still hides what is drawn after it: the sky,
-    // the rain beyond. In the deep nothing shows through, so it is solid
-    // there and the GPU need not draw the bed under it at all.
+    // At its very edge it is laid over the ground, which it fades into, and
+    // still hides what is drawn after it: the sky, the rain beyond. From
+    // there on it is solid and draws the bed itself, so the GPU need not
+    // draw the ground under it at all: on a small one that is more than the
+    // water costs.
     m_Materials[kShore].opacity = 0.999f;
     m_Materials[kShore].hides = true;
+    // What water mirrors hides a shadow on it: none is read for it, which
+    // is a third of its cost on a small GPU.
+    for (Deki3D::Material3D& material : m_Materials)
+    {
+        material.shadowed = false;
+    }
 }
 
 WaterComponent::~WaterComponent() = default;
 
-bool WaterComponent::Build(float across)
+void WaterComponent::Build(float across)
 {
-    // Room for every corner in both parts: a corner where they meet is in each.
-    constexpr int kCorners = kCells + 1;
-    if (!m_Vertices.Allocate(static_cast<size_t>(kCorners) * kCorners * 2, Deki::Memory::External) ||
-        !m_Indices.Allocate(static_cast<size_t>(kCells) * kCells * 6, Deki::Memory::External) ||
-        !m_CornerAt.Allocate(static_cast<size_t>(kCorners) * kCorners, Deki::Memory::External))
-    {
-        return false;
-    }
     const float half = across * 0.5f;
-    m_Mesh.vertices = m_Vertices.Data();
-    m_Mesh.indices = m_Indices.Data();
     m_Mesh.boundsMin = Deki::Vector3(-half, -0.5f, -half);
     m_Mesh.boundsMax = Deki::Vector3(half, 0.5f, half);
     for (Deki3D::Submesh3D& part : m_Parts)
@@ -120,32 +127,72 @@ bool WaterComponent::Build(float across)
     }
     m_Built = across;
     m_PartsOf = 0;
-    return true;
 }
 
-void WaterComponent::BuildParts(float solidFrom)
+bool WaterComponent::BuildParts(float solidFrom)
 {
     constexpr int kCorners = kCells + 1;
+    m_Mesh.vertexCount = 0;
+    m_Mesh.indexCount = 0;
+    for (Deki3D::Submesh3D& part : m_Parts)
+    {
+        part.firstIndex = 0;
+        part.indexCount = 0;
+    }
+    if (!m_CellPart.Allocate(static_cast<size_t>(kCells) * kCells, Deki::Memory::External) ||
+        !m_CornerAt.Allocate(static_cast<size_t>(kCorners) * kCorners, Deki::Memory::External))
+    {
+        return false;
+    }
+    const float across = m_Built;
+    const float half = across * 0.5f;
+    // Where a place on the sheet is on the ground, as the ground map and the
+    // image of the depth are laid: 0 to 1 across it. Across the sheet itself
+    // with no Terrain.
+    const bool known = m_DepthOf != 0 && m_GroundSize > 0.0f;
+    const auto onGround = [&](float x, float z, float& u, float& v)
+    {
+        if (known)
+        {
+            u = (m_GroundX + x) / m_GroundSize + 0.5f;
+            v = (m_GroundZ + z) / m_GroundSize + 0.5f;
+        }
+        else
+        {
+            u = x / across + 0.5f;
+            v = z / across + 0.5f;
+        }
+    };
     // Which part each cell of the sheet is: none where the ground stands
-    // above the water all over it, the deep where nothing of the bed shows
-    // anywhere in it, the shore otherwise. With no image of the depth, deep
-    // everywhere.
-    const bool known = m_DepthOf != 0;
+    // above the water all over it, the film where the water is that shallow
+    // anywhere in it, the deep where nothing of the bed shows anywhere in
+    // it, the shallows otherwise. With no image of the depth, and off the
+    // ground's edge, deep.
     const int side = known ? static_cast<int>(m_Depth.width) : 0;
-    const uint8_t solidRoot =
-        static_cast<uint8_t>(std::min(std::sqrt(std::max(solidFrom, 0.0f) / kDeepest), 1.0f) * 255.0f);
+    const auto rootOf = [](float depth)
+    { return static_cast<uint8_t>(std::min(std::sqrt(std::max(depth, 0.0f) / kDeepest), 1.0f) * 255.0f); };
+    const uint8_t solidRoot = rootOf(solidFrom);
+    const uint8_t filmRoot = static_cast<uint8_t>(std::min(rootOf(kFilm) + 1, 255));
     const auto partOf = [&](int x, int z)
     {
         if (!known)
         {
             return static_cast<int>(kDeep);
         }
-        // The cell's texels, and one more round: the image is read between them.
-        const int perCell = side / kCells;
-        const int x0 = std::max(x * perCell - 1, 0);
-        const int z0 = std::max(z * perCell - 1, 0);
-        const int x1 = std::min((x + 1) * perCell, side - 1);
-        const int z1 = std::min((z + 1) * perCell, side - 1);
+        float u0, v0, u1, v1;
+        onGround(static_cast<float>(x) / kCells * across - half, static_cast<float>(z) / kCells * across - half, u0,
+                 v0);
+        onGround(static_cast<float>(x + 1) / kCells * across - half, static_cast<float>(z + 1) / kCells * across - half,
+                 u1, v1);
+        if (u1 <= 0.0f || v1 <= 0.0f || u0 >= 1.0f || v0 >= 1.0f)
+        {
+            return static_cast<int>(kDeep);
+        }
+        // The cell's texels, and the ones round them: the image is read between them.
+        const int x0 = std::min(std::max(static_cast<int>(std::floor(u0 * side - 0.5f)), 0), side - 1);
+        const int z0 = std::min(std::max(static_cast<int>(std::floor(v0 * side - 0.5f)), 0), side - 1);
+        const int x1 = std::min(std::max(static_cast<int>(std::floor(u1 * side - 0.5f)) + 1, 0), side - 1);
+        const int z1 = std::min(std::max(static_cast<int>(std::floor(v1 * side - 0.5f)) + 1, 0), side - 1);
         uint8_t least = 255;
         uint8_t most = 0;
         for (int tz = z0; tz <= z1; ++tz)
@@ -157,19 +204,51 @@ void WaterComponent::BuildParts(float solidFrom)
                 most = std::max(most, row[tx]);
             }
         }
-        return most == 0 ? -1 : (least > solidRoot ? static_cast<int>(kDeep) : static_cast<int>(kShore));
+        if (most == 0)
+        {
+            return -1;
+        }
+        return static_cast<int>(least <= filmRoot ? kShore : (least <= solidRoot ? kShallow : kDeep));
     };
+    uint32_t cells[kParts] = {};
+    for (int z = 0; z < kCells; ++z)
+    {
+        for (int x = 0; x < kCells; ++x)
+        {
+            const int part = partOf(x, z);
+            m_CellPart[static_cast<size_t>(z) * kCells + x] = static_cast<int8_t>(part);
+            if (part >= 0)
+            {
+                ++cells[part];
+            }
+        }
+    }
     // Each part's corners side by side, and only the ones it uses: a GPU
     // works on every vertex between the lowest and the highest a draw names,
-    // and most of a sheet laid across a valley is over dry land.
+    // and most of a sheet laid across a valley is over dry land. A corner
+    // where parts meet is in each.
+    uint32_t room = 0;
+    uint32_t drawn = 0;
+    for (const uint32_t count : cells)
+    {
+        room += std::min(count * 4u, static_cast<uint32_t>(kCorners) * kCorners);
+        drawn += count;
+    }
+    if (drawn == 0)
+    {
+        return true;
+    }
+    if (room > 0xFFFFu || !m_Vertices.Allocate(room, Deki::Memory::External) ||
+        !m_Indices.Allocate(static_cast<size_t>(drawn) * 6, Deki::Memory::External))
+    {
+        return false;
+    }
     constexpr uint16_t kNone = 0xFFFF;
-    const float across = m_Built;
-    const float half = across * 0.5f;
     Deki3D::VertexPNTC* vertices = m_Vertices.Data();
     uint16_t* index = m_Indices.Data();
     uint32_t written = 0;
     uint32_t corners = 0;
-    for (int part = 0; part < 2; ++part)
+    for (int part = 0; part < kParts; ++part)
     {
         for (size_t i = 0; i < m_CornerAt.Count(); ++i)
         {
@@ -182,12 +261,11 @@ void WaterComponent::BuildParts(float solidFrom)
             {
                 at = static_cast<uint16_t>(corners);
                 Deki3D::VertexPNTC& vertex = vertices[corners++];
-                const float u = static_cast<float>(x) / kCells;
-                const float v = static_cast<float>(z) / kCells;
-                vertex.position = Deki::Vector3(u * across - half, 0.0f, v * across - half);
+                const float px = static_cast<float>(x) / kCells * across - half;
+                const float pz = static_cast<float>(z) / kCells * across - half;
+                vertex.position = Deki::Vector3(px, 0.0f, pz);
                 vertex.normal = Deki::Vector3(0.0f, 1.0f, 0.0f);
-                vertex.u = u;
-                vertex.v = v;
+                onGround(px, pz, vertex.u, vertex.v);
                 vertex.color = 0xFFFFFFFFu;
             }
             return at;
@@ -197,7 +275,7 @@ void WaterComponent::BuildParts(float solidFrom)
         {
             for (int x = 0; x < kCells; ++x)
             {
-                if (partOf(x, z) != part)
+                if (m_CellPart[static_cast<size_t>(z) * kCells + x] != part)
                 {
                     continue;
                 }
@@ -216,9 +294,12 @@ void WaterComponent::BuildParts(float solidFrom)
         }
         m_Parts[part].indexCount = written - m_Parts[part].firstIndex;
     }
+    m_Mesh.vertices = vertices;
+    m_Mesh.indices = index;
     m_Mesh.vertexCount = corners;
     m_Mesh.indexCount = written;
     m_Mesh.revision = Deki3D::NextRevision();
+    return true;
 }
 
 bool WaterComponent::BuildWaves()
@@ -300,7 +381,9 @@ void WaterComponent::RefreshDepth()
     {
         material.shaderTextures[0] = nullptr;
         material.shaderTextures[1] = waves ? &m_Waves : nullptr;
+        material.shaderTextures[2] = nullptr;
     }
+    m_GroundSize = 0.0f;
     TerrainComponent* terrain = FirstTerrain(GetOwner());
     const TerrainAsset* asset = terrain && terrain->terrain.HasGuid() ? terrain->terrain.Get() : nullptr;
     const Deki::Object* ground = terrain ? terrain->GetOwner() : nullptr;
@@ -325,11 +408,10 @@ void WaterComponent::RefreshDepth()
     if (made != m_DepthOf)
     {
         // A texel a cell of the ground, about: the shore is as fine as the
-        // ground that makes it. No fewer than the sheet's own cells.
+        // ground that makes it.
         const TerrainHeights& heights = asset->Heights();
-        const float cell = heights.size / static_cast<float>(std::max(heights.resolution - 1, 1));
         int shift = 6;
-        while ((1 << shift) < kMostDepthSide && static_cast<float>(1 << shift) * cell < across)
+        while ((1 << shift) < kMostDepthSide && (1 << shift) < heights.resolution - 1)
         {
             ++shift;
         }
@@ -340,17 +422,14 @@ void WaterComponent::RefreshDepth()
             m_DepthOf = 0;
             return;
         }
-        const float half = across * 0.5f;
         const float level = self->GetWorldY() - ground->GetWorldY();
         for (int z = 0; z < side; ++z)
         {
-            const float wz =
-                self->GetWorldZ() - half + (static_cast<float>(z) + 0.5f) / static_cast<float>(side) * across;
+            const float gz = ((static_cast<float>(z) + 0.5f) / static_cast<float>(side) - 0.5f) * heights.size;
             for (int x = 0; x < side; ++x)
             {
-                const float wx =
-                    self->GetWorldX() - half + (static_cast<float>(x) + 0.5f) / static_cast<float>(side) * across;
-                const float depth = level - heights.Sample(wx - ground->GetWorldX(), wz - ground->GetWorldZ());
+                const float gx = ((static_cast<float>(x) + 0.5f) / static_cast<float>(side) - 0.5f) * heights.size;
+                const float depth = level - heights.Sample(gx, gz);
                 // The square root, so the shallows, where it matters, are
                 // told apart finely.
                 const float root = std::sqrt(std::min(std::max(depth, 0.0f), kDeepest) / kDeepest);
@@ -368,27 +447,49 @@ void WaterComponent::RefreshDepth()
         m_Depth.revision = Deki3D::NextRevision();
         m_DepthOf = made;
     }
-    for (Deki3D::Material3D& material : m_Materials)
+    m_GroundSize = asset->Heights().size;
+    m_GroundX = self->GetWorldX() - ground->GetWorldX();
+    m_GroundZ = self->GetWorldZ() - ground->GetWorldZ();
+    // The film and the shallows read how deep it is and the ground map, for
+    // the bed's colour; the deep neither.
+    const Deki3D::Texture3D& map = asset->Map();
+    if (!map.Valid() && !m_Sand.Valid())
     {
-        material.shaderTextures[0] = &m_Depth;
+        // Sand, as the ground map holds a colour: over its range of shade.
+        static const uint8_t kSand[4] = { 126, 114, 86, 255 };
+        m_Sand.pixels = kSand;
+        m_Sand.format = Deki3D::TexelFormat::RGBA8888;
+        m_Sand.width = 1;
+        m_Sand.height = 1;
+        m_Sand.filter = Deki::TextureFilter::Point;
+        m_Sand.revision = Deki3D::NextRevision();
+    }
+    for (const uint16_t part : { kShore, kShallow })
+    {
+        m_Materials[part].shaderTextures[0] = &m_Depth;
+        m_Materials[part].shaderTextures[2] = map.Valid() ? &map : &m_Sand;
     }
 }
 
 bool WaterComponent::Refresh()
 {
     const float across = std::max(size, 1.0f);
-    if (m_Built != across && !Build(across))
+    if (m_Built != across)
     {
-        return false;
+        Build(across);
     }
     RefreshDepth();
-    // Past this depth less than a hundredth of the bed shows (e^-4.6): solid.
-    // Within what the image tells apart.
-    const float solidFrom = std::min(std::max(clearDepth, 0.05f) * 4.6f, kDeepest * 0.9f);
+    // Three times as deep as the eye sees clearly, the bed is lost to sight
+    // (water.shader fades it out by there): solid from there on. Within what
+    // the image tells apart.
+    const float solidFrom = std::min(std::max(clearDepth, 0.05f) * 3.0f, kDeepest * 0.9f);
     uint64_t parts = Mixed(m_DepthOf ^ 0x9E3779B97F4A7C15ull, &solidFrom, sizeof(solidFrom)) | 1u;
     if (parts != m_PartsOf)
     {
-        BuildParts(solidFrom);
+        if (!BuildParts(solidFrom))
+        {
+            return false;
+        }
         m_PartsOf = parts;
     }
     return true;
@@ -402,7 +503,7 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
     }
     if (Deki3D::MeshComponent* mesh = GetOwner() ? GetOwner()->GetComponent<Deki3D::MeshComponent>() : nullptr)
     {
-        // Lit, so it takes the scene's light and shadows; it casts none.
+        // Lit, so it takes the scene's light; it casts no shadow.
         mesh->shading = Deki3D::ShadingModel::VertexLit;
         mesh->castShadows = false;
         if (mesh->shader.guid != shader.guid)
@@ -444,7 +545,7 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
 const Deki3D::Material3D* WaterComponent::ProvideMaterials(uint16_t& outCount)
 {
     Refresh();
-    outCount = 2;
+    outCount = kParts;
     return m_Materials;
 }
 
