@@ -18,8 +18,9 @@
 //              sixteenth of the metres, 0 at the shore and where the ground
 //              stands above the water. Not given in the deep.
 //   uTexture2  the ripples, an image that repeats: which way the surface
-//              tilts (rg, half for level), what breaks the foam up along
-//              the shore (b) and where a breeze ruffles it (a)
+//              tilts (rg, half for level), the net of light ripples gather
+//              on the bed, which also breaks the foam up along the shore
+//              (b), and where a breeze ruffles it (a)
 //
 // It mirrors the scene's mirror image (deki-3d's uMirror), which is drawn
 // for it before the frame, at half the frame's size: the hills, trees and
@@ -78,12 +79,13 @@ float4 Shade(Fragment f)
         // How much of the bed the water lets through: all at the shore,
         // none from there on.
         const float through = (1.0 - down) * (1.0 - down) * (1.0 - down);
-        // The light the ripples gather on the bed in bright moving lines:
-        // where the two readings of the ripples' image agree.
-        const float lines = saturate(1.0 - abs(first.b - second.b) * 5.0);
+        // The light the ripples gather on the bed: a net of bright lines,
+        // where both readings of the ripples' image have one, so it changes
+        // shape as they drift.
+        const float lines = min(first.b, second.b);
         // Wet, the bed is darker than the dry ground the image holds
         // (terrain.shader's wet shore).
-        const float3 lit = bed.rgb * (0.68 + lines * lines * uParams.x * 0.4);
+        const float3 lit = bed.rgb * (0.68 + lines * uParams.x * 0.8);
         // The water's colour: pale over the sand, its own in the deep.
         const float3 pale = uColor.rgb * 0.35 + float3(0.10, 0.36, 0.34);
         under = lerp(lerp(pale, uColor.rgb, down), lit, through);

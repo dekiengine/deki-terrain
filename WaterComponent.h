@@ -119,9 +119,9 @@ private:
     Deki::Buffer<uint8_t> m_BedPixels;
     uint64_t m_BedOf = 0;    // what it was made from; 0 for nothing
     uint64_t m_PartsOf = 0;  // what the parts were made from; 0 for nothing
-    // The ripples: which way the surface tilts (red and green), what breaks
-    // the foam up along the shore (blue) and where a breeze ruffles it
-    // (alpha). It repeats; the shader reads it at two sizes, turned, so the
+    // The ripples: which way the surface tilts (red and green), the net of
+    // light they gather on the bed, which also breaks the foam up along the
+    // shore (blue), and where a breeze ruffles it (alpha). It repeats; the shader reads it at two sizes, turned, so the
     // eye finds no repeat.
     Deki3D::Texture3D m_Waves;
     Deki::Buffer<uint8_t> m_WavePixels;

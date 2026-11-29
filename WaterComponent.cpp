@@ -32,7 +32,7 @@ constexpr float kFilm = 0.3f;
 // The deepest the bed's image tells apart, in metres, and its most texels to a side.
 constexpr float kDeepest = 16.0f;
 // The ripples' image: its side, a power of two.
-constexpr int kWaveShift = 6;
+constexpr int kWaveShift = 7;
 constexpr int kWaveSide = 1 << kWaveShift;
 constexpr int kMostBedSide = 1024;
 
@@ -371,53 +371,101 @@ bool WaterComponent::BuildWaves()
     {
         return false;
     }
-    // Waves that go a whole number of times across the image each way, so
-    // it repeats without a seam: how many times across and down, how high,
-    // and where each starts.
-    struct Wave
+    // A number from two whole ones, 0 to 1, the same each time.
+    const auto chance = [](int x, int y, uint32_t salt)
     {
-        int across, down;
-        float height, start;
+        uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u + salt * 2246822519u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return static_cast<float>((h ^ (h >> 16)) & 0xFFFFu) / 65535.0f;
     };
-    constexpr Wave kRipples[] = { { 5, 2, 1.0f, 0.3f },  { -2, 6, 0.8f, 1.7f },   { 7, -4, 0.55f, 4.1f },
-                                  { 3, 8, 0.45f, 2.6f }, { -9, -3, 0.35f, 5.3f }, { 11, 5, 0.25f, 0.9f } };
-    constexpr Wave kBroken[] = { { 3, 1, 1.0f, 2.2f }, { -1, 4, 0.8f, 0.4f }, { 6, -5, 0.5f, 3.9f } };
-    constexpr Wave kRuffled[] = { { 1, 0, 1.0f, 1.1f }, { 0, 1, 0.8f, 4.4f }, { 1, -2, 0.5f, 2.9f } };
-    constexpr float kTurn = 6.2831853f / kWaveSide;
-    const auto byte = [](float value)
-    { return static_cast<uint8_t>(std::min(std::max(value, 0.0f), 1.0f) * 255.0f + 0.5f); };
+    // Smooth noise that repeats every `period` cells, `cells` of them across
+    // the image, so the image repeats without a seam.
+    const auto noise = [&](int x, int y, int cells, uint32_t salt)
+    {
+        const float fx = static_cast<float>(x) * static_cast<float>(cells) / kWaveSide;
+        const float fy = static_cast<float>(y) * static_cast<float>(cells) / kWaveSide;
+        const int x0 = static_cast<int>(fx), y0 = static_cast<int>(fy);
+        const float tx = fx - static_cast<float>(x0), ty = fy - static_cast<float>(y0);
+        const float sx = tx * tx * (3.0f - 2.0f * tx), sy = ty * ty * (3.0f - 2.0f * ty);
+        const auto at = [&](int cx, int cy) { return chance(cx % cells, cy % cells, salt); };
+        const float top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * sx;
+        const float bottom = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * sx;
+        return top + (bottom - top) * sy;
+    };
+    // The surface's height: wind ripples of every size from a couple of
+    // metres down, sharp along their crests as ripples are, not the round
+    // swell a few sine waves make (which bent a mirror image into slow
+    // curls).
+    Deki::Buffer<float> height;
+    if (!height.Allocate(static_cast<size_t>(kWaveSide) * kWaveSide, Deki::Memory::External))
+    {
+        return false;
+    }
     for (int y = 0; y < kWaveSide; ++y)
     {
         for (int x = 0; x < kWaveSide; ++x)
         {
-            // The surface's tilt: the slope of the waves' sum, each way.
-            float tiltX = 0.0f, tiltY = 0.0f, tiltMost = 0.0f;
-            for (const Wave& wave : kRipples)
+            float sum = 0.0f, share = 1.0f;
+            int cells = 5;
+            for (uint32_t octave = 0; octave < 4; ++octave)
             {
-                const float slope =
-                    wave.height * std::cos(kTurn * static_cast<float>(wave.across * x + wave.down * y) + wave.start);
-                const float length = std::sqrt(static_cast<float>(wave.across * wave.across + wave.down * wave.down));
-                tiltX += slope * static_cast<float>(wave.across) / length;
-                tiltY += slope * static_cast<float>(wave.down) / length;
-                tiltMost += wave.height;
+                // A crest where the noise crosses half way.
+                sum += (1.0f - std::fabs(noise(x, y, cells, 11u + octave) * 2.0f - 1.0f)) * share;
+                share *= 0.55f;
+                cells *= 2;
             }
-            const auto sum = [&](const Wave* waves, size_t count)
+            height[static_cast<size_t>(y) * kWaveSide + x] = sum;
+        }
+    }
+    // The light ripples gather on the bed: bright lines along the edges of
+    // cells, one point to a cell (the distance to the nearest point against
+    // the next nearest). The shader takes the less of two readings of it,
+    // which leaves a net of light that changes as they drift.
+    constexpr int kCells = 7;
+    const auto net = [&](int x, int y)
+    {
+        const float fx = static_cast<float>(x) * kCells / kWaveSide;
+        const float fy = static_cast<float>(y) * kCells / kWaveSide;
+        const int cx = static_cast<int>(fx), cy = static_cast<int>(fy);
+        float nearest = 9.0f, next = 9.0f;
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            for (int dx = -1; dx <= 1; ++dx)
             {
-                float value = 0.0f, most = 0.0f;
-                for (size_t i = 0; i < count; ++i)
+                const int px = cx + dx, py = cy + dy;
+                const int wx = (px % kCells + kCells) % kCells, wy = (py % kCells + kCells) % kCells;
+                const float ax = static_cast<float>(px) + chance(wx, wy, 71u) - fx;
+                const float ay = static_cast<float>(py) + chance(wx, wy, 72u) - fy;
+                const float d = std::sqrt(ax * ax + ay * ay);
+                if (d < nearest)
                 {
-                    value +=
-                        waves[i].height *
-                        std::sin(kTurn * static_cast<float>(waves[i].across * x + waves[i].down * y) + waves[i].start);
-                    most += waves[i].height;
+                    next = nearest;
+                    nearest = d;
                 }
-                return value / most * 0.5f + 0.5f;
-            };
+                else if (d < next)
+                {
+                    next = d;
+                }
+            }
+        }
+        const float line = std::max(1.0f - (next - nearest) * 2.2f, 0.0f);
+        return line * line;
+    };
+    const auto byte = [](float value)
+    { return static_cast<uint8_t>(std::min(std::max(value, 0.0f), 1.0f) * 255.0f + 0.5f); };
+    const auto high = [&](int x, int y)
+    { return height[static_cast<size_t>(y & (kWaveSide - 1)) * kWaveSide + (x & (kWaveSide - 1))]; };
+    for (int y = 0; y < kWaveSide; ++y)
+    {
+        for (int x = 0; x < kWaveSide; ++x)
+        {
             uint8_t* texel = m_WavePixels.Data() + (static_cast<size_t>(y) * kWaveSide + x) * 4;
-            texel[0] = byte(tiltX / tiltMost * 0.5f + 0.5f);
-            texel[1] = byte(tiltY / tiltMost * 0.5f + 0.5f);
-            texel[2] = byte(sum(kBroken, sizeof(kBroken) / sizeof(kBroken[0])));
-            texel[3] = byte(sum(kRuffled, sizeof(kRuffled) / sizeof(kRuffled[0])));
+            // The surface's tilt: its height's slope each way.
+            texel[0] = byte((high(x + 1, y) - high(x - 1, y)) * 1.6f + 0.5f);
+            texel[1] = byte((high(x, y + 1) - high(x, y - 1)) * 1.6f + 0.5f);
+            texel[2] = byte(net(x, y));
+            // Where a breeze ruffles it: wide patches.
+            texel[3] = byte(noise(x, y, 2, 91u) * 0.65f + noise(x, y, 4, 92u) * 0.35f);
         }
     }
     m_Waves = Deki3D::Texture3D{};

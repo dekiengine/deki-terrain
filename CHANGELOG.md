@@ -6,6 +6,12 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Changed
+- **Ripples that look like ripples**: the water's ripple image is wind
+  ripples of every size, sharp along their crests, not a few round sine
+  waves, so a mirror image breaks into small streaks and the sun's glint
+  into glitter, where both bent in slow curls. The light on the bed is a
+  soft net (cells' edges, the less of two readings), not curling lines.
+  The image is 128 texels a side (64 KB); nothing more is read to draw it.
 - **A ground photo's repeat no longer shows**: its grain is each texel
   against the brightness round it, not against the whole photo's, so the
   photo's lighter and darker patches, which is what showed it laid side by
