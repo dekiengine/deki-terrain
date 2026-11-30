@@ -246,25 +246,6 @@ Along the shore the ground is wet: the terrain's shader darkens a band of
 it at the water line, and the water's edge laps up the beach and draws
 back.
 
-## Rocks
-
-Add an object with a **Mesh** and a **Rocks**, at the scene's origin:
-boulders and stones lie over the scene's Terrain, most on steep ground and
-at its foot, a few along the Water's shore.
-
-| Setting | What it does |
-|---|---|
-| Amount | Rocks to a hectare of the ground they keep to, at most. |
-| Largest, Smallest | How large the boulders and how small the stones are, in metres. Most are small. |
-| Scree | How much they keep to steep ground and its foot: 0 spreads them evenly, 1 leaves level ground nearly bare. |
-| Color | Their colour; each is a little lighter or darker. |
-| Distance | The farthest any is drawn. Nearer, each is drawn while it covers a few pixels. |
-| Seed | Another number, other rocks in other places. |
-
-They are one lit mesh with no texture, so a pixel of rock is among the
-cheapest there is; what they cost is their triangles, 20 to 80 each, and
-only those of rocks large enough on the screen are drawn.
-
 ## Detail
 
 The Terrain's **Detail** says how much fine detail the ground is drawn

@@ -105,14 +105,6 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
 
 ### Added
-- **Rocks**, a component: boulders and stones scattered over the scene's
-  Terrain, most on steep ground and at its foot as scree lies, a few along
-  a shore, none in deep water or on a cliff. Amount, Largest, Smallest,
-  Scree, Color, Distance and Seed. One lit mesh in its corners' colours,
-  with no image to read, in pieces a square of ground each: a piece out of
-  sight is not drawn, and of one that is, only the rocks that cover a few
-  pixels from there. They take the light, shadows, weather and haze, and
-  show in water's mirror image.
 - **Water has a shore**: over the scene's Terrain a Water knows how deep it
   is. The ground shows through the shallows (**Clear Depth**: how deep the
   eye sees), the water goes from clear and pale to its own colour in the
