@@ -168,6 +168,18 @@ uint32_t TerrainComponent::Revision()
     return m_Asset ? m_Asset->Revision() : 0;
 }
 
+float TerrainComponent::Size()
+{
+    Refresh();
+    return m_Asset ? m_Asset->Heights().size : 0.0f;
+}
+
+int32_t TerrainComponent::SquaresAcross()
+{
+    Refresh();
+    return m_Asset ? m_Asset->Mesh().chunksAcross : 0;
+}
+
 void TerrainComponent::PointPieces()
 {
     const TerrainMesh& ground = *Ground();

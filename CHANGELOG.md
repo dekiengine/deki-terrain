@@ -105,6 +105,13 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
 
 ### Added
+- **Brushes from other packages**: a package adds its brush to the
+  Terrain's Brushes row (`editor/TerrainBrush.h`). The Terrain finds the
+  ground under the mouse and draws the ring; the brush is told where each
+  dab lands, with Brush Size, Strength and Shift, and does the rest. For
+  what stands on the ground: objects, grass, paths.
+- **`Size()` and `SquaresAcross()`** on the Terrain, so what stands on
+  the ground can be kept in the squares the ground is drawn in.
 - **Asking the ground**: a Terrain tells what lies at a place, so grass,
   rocks, trees or a game's own code can live in any package and stand on
   it: `NormalAt`, `ColourAt` and `LayersAt` beside `HeightAt`, and

@@ -99,6 +99,16 @@ public:
     /// is made again then. 0 without a terrain.
     uint32_t Revision();
 
+    // The ground is drawn in squares, each at its own detail and not at all
+    // off the screen. What stands on it is best kept in the same squares, a
+    // batch each, so it is left out and simplified with the ground under it.
+
+    /// How long the ground's side is, in the object's units: it lies from
+    /// -Size() / 2 to Size() / 2 along x and z. 0 without a terrain.
+    float Size();
+    /// How many squares the ground has to a side; 0 without a terrain.
+    int32_t SquaresAcross();
+
     /// Every piece at its finest.
     const Deki3D::Mesh3D* ProvideMesh() override;
     /// Each piece as coarse as Pixel Error allows where `view` sees it, and

@@ -7,12 +7,16 @@
 // goes, coloured from its corners; when it ends the file is saved and baked,
 // the whole stroke one step of Undo.
 //
+// Another package's brush (TerrainBrush.h) has its button in the same row:
+// the Terrain finds the ground under the mouse and the brush does the rest.
+//
 // A .terrain file is what is authored (TerrainSource.h). The editor bakes it
 // into what a game loads (TerrainAsset.h): into the asset cache for the
 // editor's own views, and per target when a build is exported. Its layers'
 // photos are part of what it is baked from, so changing one bakes it again.
 #ifdef DEKI_EDITOR
 
+#include "TerrainBrush.h"
 #include "TerrainHeightmap.h"
 #include "TerrainSource.h"
 
@@ -55,6 +59,31 @@
 
 namespace DekiEditor
 {
+
+namespace
+{
+
+/// The brushes other packages added, in the order they came.
+std::vector<TerrainBrush*>& OtherBrushes()
+{
+    static std::vector<TerrainBrush*> s_Brushes;
+    return s_Brushes;
+}
+
+}  // namespace
+
+void AddTerrainBrush(TerrainBrush* brush)
+{
+    if (brush && std::find(OtherBrushes().begin(), OtherBrushes().end(), brush) == OtherBrushes().end())
+    {
+        OtherBrushes().push_back(brush);
+    }
+}
+
+void RemoveTerrainBrush(TerrainBrush* brush)
+{
+    std::erase(OtherBrushes(), brush);
+}
 
 namespace
 {
@@ -577,6 +606,11 @@ public:
             DrawRing(*object, heights, hit);
         }
         const bool press = view.IsPointerOnCanvas() && onGround && ui.IsMouseClicked(0) && !ui.IsKeyAlt();
+        if (m_Brush == Brush::Other)
+        {
+            StrokeOther(*component, *object, onGround, hit, press);
+            return;
+        }
         if (press && m_Brush == Brush::Flatten && ui.IsKeyCtrl())
         {
             m_FlattenLevel = std::clamp(hit.y / std::max(m_Source.height, 1e-3f), 0.0f, 1.0f);
@@ -615,7 +649,74 @@ private:
         Paint,
         Holes,
         Mask,
+        Other,  // another package's, by m_OtherName
     };
+
+    /// The brush of another package that is out, or null: none is, or its
+    /// package is gone.
+    TerrainBrush* Other() const
+    {
+        if (m_Brush != Brush::Other)
+        {
+            return nullptr;
+        }
+        for (TerrainBrush* brush : OtherBrushes())
+        {
+            if (m_OtherName == brush->Name())
+            {
+                return brush;
+            }
+        }
+        return nullptr;
+    }
+
+    TerrainGround GroundOf(TerrainComponent& component, Deki::Object& object) const
+    {
+        TerrainGround ground;
+        ground.terrain = &component;
+        ground.object = &object;
+        ground.projectPath = EditorApplication::Get().GetProjectPath();
+        ground.terrainPath = m_Loaded;
+        ground.heights = &m_Heights;
+        return ground;
+    }
+
+    /// A frame of another package's brush: its stroke begun, dabbed or ended.
+    void StrokeOther(TerrainComponent& component, Deki::Object& object, bool onGround, const Deki::Vector3& hit,
+                     bool press)
+    {
+        auto& ui = EditorUI::Get();
+        TerrainBrush* brush = Other();
+        if (!brush)
+        {
+            m_OtherStroking = false;
+            return;
+        }
+        const TerrainGround ground = GroundOf(component, object);
+        if (press && !m_OtherStroking)
+        {
+            m_OtherStroking = true;
+            brush->BeginStroke(ground);
+        }
+        if (m_OtherStroking && ui.IsMouseDown(0))
+        {
+            if (onGround)
+            {
+                TerrainDab dab;
+                dab.place = hit;
+                dab.size = m_BrushSize;
+                dab.strength = m_Strength;
+                dab.seconds = std::min(ui.GetDeltaTime(), 0.1f);
+                dab.shift = ui.IsKeyShift();
+                brush->Dab(ground, dab);
+            }
+        }
+        else if (m_OtherStroking)
+        {
+            m_OtherStroking = false;
+            brush->EndStroke(ground);
+        }
+    }
 
     void DrawBrushes()
     {
@@ -643,6 +744,22 @@ private:
             {
                 m_Brush = m_Brush == b.brush ? Brush::None : b.brush;
             }
+        }
+        // The other packages' brushes, after the Terrain's own.
+        for (TerrainBrush* other : OtherBrushes())
+        {
+            ui.SameLine();
+            const bool out = m_Brush == Brush::Other && m_OtherName == other->Name();
+            const std::string label = (out ? std::string("> ") : std::string()) + other->Name() + "##otherBrush";
+            if (ui.Button(label.c_str()))
+            {
+                m_Brush = out ? Brush::None : Brush::Other;
+                m_OtherName = out ? std::string() : other->Name();
+            }
+        }
+        if (m_Brush == Brush::Other && !Other())
+        {
+            m_Brush = Brush::None;  // its package is gone
         }
         if (m_Brush == Brush::None)
         {
@@ -677,6 +794,12 @@ private:
                 ui.ValueText(m_Source.masks[static_cast<size_t>(PaintedMask())].name.c_str());
                 ui.Hint(Tr("Paints the mask, shown in pink; with Shift, rubs it out. What reads the mask decides "
                            "what it means."));
+                break;
+            case Brush::Other:
+                if (m_Component && m_Component->GetOwner())
+                {
+                    Other()->DrawSettings(GroundOf(*m_Component, *m_Component->GetOwner()));
+                }
                 break;
             case Brush::None: break;
         }
@@ -776,6 +899,16 @@ private:
 
     void EndStroke()
     {
+        if (m_OtherStroking)
+        {
+            // Put away mid stroke: its brush ends it on the ground it began on.
+            m_OtherStroking = false;
+            TerrainBrush* brush = Other();
+            if (brush && m_Component && m_Component->GetOwner())
+            {
+                brush->EndStroke(GroundOf(*m_Component, *m_Component->GetOwner()));
+            }
+        }
         if (!m_Stroking)
         {
             return;
@@ -1324,6 +1457,8 @@ private:
     float m_FlattenLevel = 0.3f;
     int m_PaintLayer = 0;
     int m_PaintMask = 0;
+    std::string m_OtherName;               // the other package's brush that is out, by its name
+    bool m_OtherStroking = false;          // its stroke is going
     char m_MaskName[kMaskNameChars] = {};  // the name being typed for a new one
     std::string m_MaskShown;               // the file and mask the ground shows painted; empty for none
     // A stroke: the file as it was, and the ground as it goes.

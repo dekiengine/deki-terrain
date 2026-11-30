@@ -64,6 +64,8 @@ middle; a place off the ground is read at its edge.
 | `FindMask(name)` | A mask's number by its name; -1 for none. |
 | `MaskAt(mask, x, z)` | How much of that mask is painted there, 0 to 1; 0 for mask -1. |
 | `Revision()` | A number that changes whenever the ground does. What was made from the ground is made again then. |
+| `Size()` | How long the ground's side is: it lies from `-Size() / 2` to `Size() / 2` along x and z. |
+| `SquaresAcross()` | How many squares the ground is drawn in to a side ("Levels of detail", below). What stands on the ground is best kept in the same squares, or whole pieces of them, a batch each. |
 
 ```cpp
 TerrainComponent* ground = ...;  // the scene's Terrain
@@ -92,6 +94,31 @@ down), not for every pixel of every frame.
 
 After a stroke of a brush the whole terrain is baked again and `Revision`
 changes; there is no telling which part changed.
+
+### A brush of your own
+
+A package that paints what stands on the ground adds its brush to the
+Terrain's Brushes row (`editor/TerrainBrush.h`): its button shows after the
+Terrain's own, the Terrain finds the ground under the mouse and draws the
+ring, and the brush is told where each dab lands, with Brush Size, Strength
+and Shift. What a dab does, and where that is kept, is the brush's own.
+
+```cpp
+class MyBrush : public DekiEditor::TerrainBrush
+{
+public:
+    const char* Name() const override { return "Fences"; }
+    void DrawSettings(const DekiEditor::TerrainGround& ground) override;  // under Brush Size and Strength
+    void BeginStroke(const DekiEditor::TerrainGround& ground) override;
+    void Dab(const DekiEditor::TerrainGround& ground, const DekiEditor::TerrainDab& dab) override;
+    void EndStroke(const DekiEditor::TerrainGround& ground) override;
+};
+static MyBrush s_Brush;
+static DekiEditor::TerrainBrushRegistrar s_Registrar(&s_Brush);
+```
+
+[deki-scatter](https://github.com/dekiengine/deki-scatter)'s Objects brush is
+one: it lays a project's models on the ground.
 
 ## Layers
 
