@@ -105,13 +105,6 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
 
 ### Added
-- **Grass**, a component: tufts of blades round the camera wherever the
-  scene's Terrain is green, made a square of ground at a time as the eye
-  comes near. A blade is one triangle in the ground's own colour there,
-  darker at its root and lighter at its tip, swayed by `grass.shader`; no
-  image is read to draw it. Distance, Density, Height and Wind. It thins
-  out with distance and ends in the ground's colour. Not yet measured on
-  a handheld.
 - **Rocks**, a component: boulders and stones scattered over the scene's
   Terrain, most on steep ground and at its foot as scree lies, a few along
   a shore, none in deep water or on a cliff. Amount, Largest, Smallest,

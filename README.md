@@ -246,22 +246,6 @@ Along the shore the ground is wet: the terrain's shader darkens a band of
 it at the water line, and the water's edge laps up the beach and draws
 back.
 
-## Grass
-
-Add an object with a **Mesh** and a **Grass**, at the scene's origin: grass
-grows round the camera wherever the Terrain is green.
-
-| Setting | What it does |
-|---|---|
-| Distance | How far from the camera it grows, in metres; it thins out towards there. |
-| Density | Tufts to a square metre near the camera. A tuft is four blades, a triangle each. |
-| Height | How tall it is, in metres. |
-| Wind | How far the wind bends the tips; 0 for still grass. |
-
-Each blade takes the ground's colour where it stands, so grass on a dry
-patch is dry. It is one lit mesh with no texture: what it costs is its
-triangles, about Distance squared times Density times six.
-
 ## Rocks
 
 Add an object with a **Mesh** and a **Rocks**, at the scene's origin:
