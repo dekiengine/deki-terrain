@@ -677,3 +677,134 @@ TEST(TerrainFiles, HeightBlendIsKeptInTheFile)
     EXPECT_NEAR(back.crags, 1.5f, 0.01f);
     EXPECT_FLOAT_EQ(back.photoSpan, 4.0f);
 }
+
+// What stands or grows on the ground asks it: masks, layers, which way it faces.
+
+namespace
+{
+
+// Paints `mask` whole on the texels from column `from` on.
+void PaintRight(TerrainSource& s, int mask, int from)
+{
+    for (int z = 0; z < s.weightSide; ++z)
+    {
+        for (int x = from; x < s.weightSide; ++x)
+        {
+            s.masks[static_cast<size_t>(mask)].values[static_cast<size_t>(z) * s.weightSide + x] = 255;
+        }
+    }
+}
+
+// Lays `layer` alone on the texels from column `from` on.
+void LayRight(TerrainSource& s, int layer, int from)
+{
+    const size_t n = s.layers.size();
+    for (int z = 0; z < s.weightSide; ++z)
+    {
+        for (int x = from; x < s.weightSide; ++x)
+        {
+            uint8_t* texel = &s.weights[(static_cast<size_t>(z) * s.weightSide + x) * n];
+            std::fill(texel, texel + n, uint8_t{ 0 });
+            texel[layer] = 255;
+        }
+    }
+}
+
+}  // namespace
+
+TEST(TerrainFiles, MasksAreKeptInTheFile)
+{
+    TerrainSource s = Ground(65, 0.3f, false);
+    ASSERT_EQ(s.AddMask("grass"), 0);
+    ASSERT_EQ(s.AddMask("keep clear"), 1);
+    EXPECT_EQ(s.AddMask("grass"), 0) << "a name is one mask";
+    EXPECT_EQ(s.AddMask(""), -1);
+    EXPECT_EQ(s.AddMask(std::string(kMaskNameChars, 'x')), -1) << "a name too long for the file";
+    s.masks[1].values[77] = 200;
+    std::vector<uint8_t> bytes;
+    ASSERT_TRUE(EncodeTerrainSource(s, bytes));
+    TerrainSource back;
+    std::string error;
+    ASSERT_TRUE(DecodeTerrainSource(bytes.data(), bytes.size(), back, error)) << error;
+    ASSERT_EQ(back.masks.size(), 2u);
+    EXPECT_EQ(back.masks[0].name, "grass");
+    EXPECT_EQ(back.masks[1].name, "keep clear");
+    EXPECT_TRUE(back.masks[1].values == s.masks[1].values);
+    EXPECT_TRUE(back.weights == s.weights);
+
+    // A file from before masks has none.
+    TerrainSource plain = Ground(65, 0.3f, false);
+    ASSERT_TRUE(EncodeTerrainSource(plain, bytes));
+    ASSERT_TRUE(DecodeTerrainSource(bytes.data(), bytes.size(), back, error)) << error;
+    EXPECT_TRUE(back.masks.empty());
+}
+
+TEST(TerrainFiles, APaintedMaskIsReadWhereItWasPainted)
+{
+    TerrainSource s = Ground(65, 0.3f, false);
+    ASSERT_EQ(s.AddMask("empty"), 0);
+    ASSERT_EQ(s.AddMask("grass"), 1);
+    PaintRight(s, 1, s.weightSide / 2);
+    TerrainAsset baked;
+    ASSERT_TRUE(BakeTerrain(s, nullptr, baked));
+    Deki::Buffer<uint8_t> file;
+    ASSERT_TRUE(baked.Encode(file));
+    TerrainAsset loaded;
+    ASSERT_TRUE(loaded.LoadFromMemory(file.Data(), file.Count()));
+
+    EXPECT_EQ(loaded.MaskCount(), 1) << "a mask with nothing painted on it is not baked";
+    EXPECT_EQ(loaded.FindMask("empty"), -1);
+    const int32_t grass = loaded.FindMask("grass");
+    ASSERT_EQ(grass, 0);
+    EXPECT_STREQ(loaded.MaskName(grass), "grass");
+    // The ground is 64 across, its middle at 0.
+    EXPECT_NEAR(loaded.MaskAt(grass, 20.0f, 0.0f), 1.0f, 0.01f);
+    EXPECT_NEAR(loaded.MaskAt(grass, -20.0f, 5.0f), 0.0f, 0.01f);
+    EXPECT_NEAR(loaded.MaskAt(grass, 500.0f, 0.0f), 1.0f, 0.01f) << "off the ground it is read at its edge";
+    EXPECT_FLOAT_EQ(loaded.MaskAt(-1, 20.0f, 0.0f), 0.0f);
+
+    // Baked again without it, the terrain has none.
+    s.masks.clear();
+    ASSERT_TRUE(BakeTerrain(s, nullptr, baked));
+    EXPECT_EQ(baked.MaskCount(), 0);
+}
+
+TEST(TerrainFiles, TheGroundTellsItsLayersAndWhichWayItFaces)
+{
+    TerrainSource s = Ground(65, 0.1f, true);
+    LayRight(s, 2, s.weightSide / 2);
+    TerrainAsset baked;
+    ASSERT_TRUE(BakeTerrain(s, nullptr, baked));
+    float shares[6] = {};
+    baked.LayersAt(-20.0f, 0.0f, shares, 4);
+    EXPECT_NEAR(shares[0], 1.0f, 0.02f);
+    baked.LayersAt(20.0f, 0.0f, shares, 6);
+    EXPECT_NEAR(shares[2], 1.0f, 0.02f);
+    EXPECT_NEAR(shares[0] + shares[1] + shares[2] + shares[3], 1.0f, 0.001f);
+    EXPECT_FLOAT_EQ(shares[4] + shares[5], 0.0f) << "past the terrain's layers there is none";
+
+    const Deki::Vector3 level = baked.NormalAt(-20.0f, 0.0f);
+    EXPECT_NEAR(level.y, 1.0f, 0.001f);
+    const Deki::Vector3 ramp = baked.NormalAt(8.0f, 0.0f);
+    EXPECT_LT(ramp.x, -0.5f) << "the ramp rises to the right: it faces left";
+    EXPECT_NEAR(ramp.x * ramp.x + ramp.y * ramp.y + ramp.z * ramp.z, 1.0f, 0.001f);
+
+    float rgb[3] = {};
+    EXPECT_TRUE(baked.ColourAt(-20.0f, 0.0f, rgb));
+    EXPECT_GT(rgb[1], 0.2f);
+    EXPECT_LT(rgb[1], 0.9f);
+}
+
+TEST(TerrainFiles, PastFourLayersTheGroundStillTellsThemApart)
+{
+    TerrainSource s = Ground(65, 0.2f, false, 6);
+    LayRight(s, 5, s.weightSide / 2);
+    TerrainAsset baked;
+    ASSERT_TRUE(BakeTerrain(s, nullptr, baked));
+    ASSERT_TRUE(baked.LayerIndex().Valid());
+    float shares[6] = {};
+    baked.LayersAt(20.0f, 0.0f, shares, 6);
+    EXPECT_NEAR(shares[5], 1.0f, 0.02f);
+    baked.LayersAt(-20.0f, 0.0f, shares, 6);
+    EXPECT_NEAR(shares[0], 1.0f, 0.02f);
+}

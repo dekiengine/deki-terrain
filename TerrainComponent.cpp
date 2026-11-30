@@ -119,6 +119,55 @@ float TerrainComponent::HeightAt(float x, float z)
     return m_Asset ? m_Asset->Heights().Sample(x, z) : 0.0f;
 }
 
+Deki::Vector3 TerrainComponent::NormalAt(float x, float z)
+{
+    Refresh();
+    return m_Asset ? m_Asset->NormalAt(x, z) : Deki::Vector3(0.0f, 1.0f, 0.0f);
+}
+
+bool TerrainComponent::ColourAt(float x, float z, float rgb[3])
+{
+    Refresh();
+    if (!m_Asset)
+    {
+        rgb[0] = rgb[1] = rgb[2] = 0.5f;
+        return false;
+    }
+    return m_Asset->ColourAt(x, z, rgb);
+}
+
+void TerrainComponent::LayersAt(float x, float z, float* shares, int32_t count)
+{
+    Refresh();
+    if (m_Asset)
+    {
+        m_Asset->LayersAt(x, z, shares, count);
+        return;
+    }
+    for (int32_t i = 0; shares && i < count; ++i)
+    {
+        shares[i] = i == 0 ? 1.0f : 0.0f;
+    }
+}
+
+int32_t TerrainComponent::FindMask(const char* name)
+{
+    Refresh();
+    return m_Asset ? m_Asset->FindMask(name) : -1;
+}
+
+float TerrainComponent::MaskAt(int32_t mask, float x, float z)
+{
+    Refresh();
+    return m_Asset ? m_Asset->MaskAt(mask, x, z) : 0.0f;
+}
+
+uint32_t TerrainComponent::Revision()
+{
+    Refresh();
+    return m_Asset ? m_Asset->Revision() : 0;
+}
+
 void TerrainComponent::PointPieces()
 {
     const TerrainMesh& ground = *Ground();

@@ -25,9 +25,10 @@ The Inspector edits the file, each change one step of Undo:
 
 | Section | What it does |
 |---|---|
-| Brushes | **Raise** (Shift lowers), **Smooth**, **Flatten** (to a Level; Ctrl and click picks the ground's), **Paint** (a layer over the others) and **Holes** (Shift fills), with Brush Size and Strength. Drag over the ground in the Scene view's 3D view; the ring shows where. Each stroke is one step of Undo. While it lasts the ground is drawn from its corners' colours; it is baked when the stroke ends. |
+| Brushes | **Raise** (Shift lowers), **Smooth**, **Flatten** (to a Level; Ctrl and click picks the ground's), **Paint** (a layer over the others), **Holes** (Shift fills) and **Mask** (a mask, shown in pink; Shift rubs out), with Brush Size and Strength. Drag over the ground in the Scene view's 3D view; the ring shows where. Each stroke is one step of Undo. While it lasts the ground is drawn from its corners' colours; it is baked when the stroke ends. |
 | Ground | Size, Height and Resolution (65, 129, 257 or 513 heights a side), with **Apply**. A new resolution is read from the old heights. **Import Heightmap** takes the heights from a greyscale image in the project: black the lowest ground, white the highest, the image's top the ground's -Z edge. A 16-bit PNG keeps its 65,536 levels, so slopes stay smooth; 8-bit images (PNG, JPG, TGA, BMP) have 256. **Wear Peaks** wears needle peaks and knife ridges down, as mountains have none: no summit stays steeper than **Steepest Peak** (degrees; 60 takes only the needles, 50 wears the range down more) nor sharper at its top than a dome of **Sharpest Peak** (a radius). Peaks keep their points and ridges, and gentler ground stays as it is. |
 | Layers | The layers, each a photo (a texture in the project): pick one, **Add Layer**, **Remove**. **Bake Grain** bakes the base layers' grain for a shader that reads it. |
+| Masks | The masks, each under a name: type one and **Add Mask**, or **Remove**. Paint them with the Mask brush ("Asking the ground", below). |
 | Generator | Seed, Mountains, Features, Warp, Erosion and Erosion Steps; **Generate** replaces the heights. |
 | Paint By Rules | Lays the layers by the lie of the ground: a ground layer, patches of earth, rock where it is steep, snow above the Snow Line, sand below the Shore Line. Each says its layer (-1: none); **Paint** replaces the weights. |
 | Shader | Up to four textures of your own for the Mesh's shader. |
@@ -36,13 +37,61 @@ The Inspector edits the file, each change one step of Undo:
 its finest (below, "Levels of detail").
 
 Lengths are in the object's own units, so the object's scale sizes it.
-Code can ask a Terrain for the height of the ground under a place with
-`HeightAt(x, z)`, in the object's own space, to stand trees or a player on it.
+Code can ask a Terrain what lies at a place ("Asking the ground", below), to
+stand trees or a player on it.
 
 The `terrain_create` tool makes a `.terrain` file from the command line or an
 AI agent: resolution, size, height, the layers' photos, the generator's and
 the rules' numbers; `peakSlope` and `peakRadius` wear its summits. The
 `terrain_wear_peaks` tool wears the summits of a terrain already made.
+`terrain_mask` paints a mask, a disc or the whole ground, and `terrain_at`
+tells what lies at a place as a game reads it.
+
+## Asking the ground
+
+The Terrain draws ground and nothing on it. Grass, rocks, trees, a player:
+whatever stands or grows on the ground is another component's, in this
+package or any other, and it asks the Terrain what lies where. Every
+question takes a place in the object's own space, (0, 0) the ground's
+middle; a place off the ground is read at its edge.
+
+| Ask | It tells |
+|---|---|
+| `HeightAt(x, z)` | The ground's height there. |
+| `NormalAt(x, z)` | Which way it faces, a unit long: its `y` is 1 on the level and less the steeper it is. |
+| `ColourAt(x, z, rgb)` | Its colour as drawn before the scene's light, 0 to 1 a channel: the layers mixed, with the patches. |
+| `LayersAt(x, z, shares, count)` | How much of each layer lies there: shares adding up to 1. |
+| `FindMask(name)` | A mask's number by its name; -1 for none. |
+| `MaskAt(mask, x, z)` | How much of that mask is painted there, 0 to 1; 0 for mask -1. |
+| `Revision()` | A number that changes whenever the ground does. What was made from the ground is made again then. |
+
+```cpp
+TerrainComponent* ground = ...;  // the scene's Terrain
+const int32_t grass = ground->FindMask("grass");
+if (ground->MaskAt(grass, x, z) > 0.5f && ground->NormalAt(x, z).y > 0.8f)
+{
+    // Grass grows here: at ground->HeightAt(x, z), in ground->ColourAt's colour.
+}
+```
+
+A **mask** is something painted on the ground for others to read: where
+grass grows, where nothing is to stand, where a path runs. The terrain keeps
+it under its name and does not read it; what it means is its reader's. Add
+one under Masks and paint it with the Mask brush. A terrain has up to 16,
+each a byte a texel at the weights' size (512 a side: 256 KB in a build). A
+mask with nothing painted on it is not baked: it adds nothing to a build and
+reads as 0 everywhere.
+
+The questions read what is baked for drawing (the heights, the ground map,
+past four layers the index), so they add no memory to a game. Height and
+normal are a few sums; colour and layers read the map, which a build may
+hold compressed: a block of it is decoded when a place in another block is
+asked for, so asking for places side by side is cheaper than asking all
+over. They are for making things (grass grown round the camera, a rock set
+down), not for every pixel of every frame.
+
+After a stroke of a brush the whole terrain is baked again and `Revision`
+changes; there is no telling which part changed.
 
 ## Layers
 

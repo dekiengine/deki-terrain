@@ -36,6 +36,10 @@ namespace DekiTerrain
 constexpr int kBaseLayers = 4;
 /// The most layers a terrain has: their colours all reach the ground map.
 constexpr int kMaxTerrainLayers = 64;
+/// The most masks a terrain has, and the longest a mask's name is, its end
+/// counted.
+constexpr int kMaxTerrainMasks = 16;
+constexpr int kMaskNameChars = 32;
 /// The ground map's two squares, side by side, this many texels a side: on
 /// the left the colour, on the right which way the ground faces. Texel i of
 /// a side is at i / (kGroundMapSide - 1) of the ground, as a corner's u is.

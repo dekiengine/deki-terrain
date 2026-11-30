@@ -77,6 +77,28 @@ public:
     /// trees, grass and the player can stand on it; 0 without a terrain.
     float HeightAt(float x, float z);
 
+    // What else lies at a place, for whatever stands or grows on the ground:
+    // a package of grass, a scattering of rocks, a game's own code. All in
+    // the object's own space, read from what the terrain bakes for drawing.
+
+    /// Which way the ground faces there, a unit long; up without a terrain.
+    Deki::Vector3 NormalAt(float x, float z);
+    /// The ground's colour there before the scene's light, 0 to 1 a channel.
+    /// False, and mid grey, without a terrain.
+    bool ColourAt(float x, float z, float rgb[3]);
+    /// How much of each layer lies there: `count` shares adding up to 1.
+    void LayersAt(float x, float z, float* shares, int32_t count);
+    /// A mask painted on the terrain, by its name: where grass grows, where
+    /// nothing is to stand, whatever its painter meant. -1 for none, which
+    /// MaskAt reads as 0. Ask again when Revision changes.
+    int32_t FindMask(const char* name);
+    /// How much of `mask` is painted there, 0 to 1.
+    float MaskAt(int32_t mask, float x, float z);
+    /// Changes whenever the ground does: another terrain, or this one
+    /// shaped or painted again in the editor. What was made from the ground
+    /// is made again then. 0 without a terrain.
+    uint32_t Revision();
+
     /// Every piece at its finest.
     const Deki3D::Mesh3D* ProvideMesh() override;
     /// Each piece as coarse as Pixel Error allows where `view` sees it, and

@@ -105,6 +105,21 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   with deki-3d's shadow change, about 10% of a frame on the Anbernic RG40XX H.
 
 ### Added
+- **Asking the ground**: a Terrain tells what lies at a place, so grass,
+  rocks, trees or a game's own code can live in any package and stand on
+  it: `NormalAt`, `ColourAt` and `LayersAt` beside `HeightAt`, and
+  `Revision`, which changes whenever the ground does. They read what is
+  already baked for drawing (a compressed ground map a block at a time),
+  so they add nothing to a build.
+- **Masks**: up to 16 named masks painted on a terrain for others to
+  read (`FindMask`, `MaskAt`): where grass grows, where nothing is to
+  stand. The Inspector's Masks section adds and removes them, the Mask
+  brush paints them (shown in pink while it is out), and one with nothing
+  painted on it is not baked. Baked terrains are made again (format 8);
+  `.terrain` files from before read as they were.
+- **`terrain_mask` and `terrain_at` tools**: paint a mask from the
+  command line or an agent, and read what lies at a place as a game does.
+  `terrain_create` takes `masks`.
 - **Water has a shore**: over the scene's Terrain a Water knows how deep it
   is. The ground shows through the shallows (**Clear Depth**: how deep the
   eye sees), the water goes from clear and pale to its own colour in the

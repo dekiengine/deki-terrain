@@ -400,6 +400,7 @@ public:
         const std::string projectPath = EditorApplication::Get().GetProjectPath();
         ui.PropertyField("terrain");
         ui.PropertyField("pixelError");
+        ui.PropertyField("detail");
         m_Component = component;
 
         const std::string relative =
@@ -475,6 +476,11 @@ public:
             DrawLayers(projectPath, relative);
         }
 
+        if (ui.SectionHeader(Tr("Masks")))
+        {
+            DrawMasks(projectPath, relative);
+        }
+
         if (ui.SectionHeader(Tr("Generator")))
         {
             TerrainSpec& g = m_Edit.generator;
@@ -547,8 +553,11 @@ public:
         if (m_Brush == Brush::None || !object || !view.Is3D() || m_Loaded.empty() || component != m_Component)
         {
             EndStroke();
+            ShowMask(false);
             return;
         }
+        // The mask being painted shows on the ground while its brush is out.
+        ShowMask(m_Brush == Brush::Mask && PaintedMask() >= 0);
         auto& ui = EditorUI::Get();
         Deki::Vector3 eye, way;
         view.MouseRay(eye, way);
@@ -605,6 +614,7 @@ private:
         Flatten,
         Paint,
         Holes,
+        Mask,
     };
 
     void DrawBrushes()
@@ -614,11 +624,9 @@ private:
         {
             Brush brush;
             const char* label;
-        } brushes[] = { { Brush::Raise, TrMark("Raise") },
-                        { Brush::Smooth, TrMark("Smooth") },
-                        { Brush::Flatten, TrMark("Flatten") },
-                        { Brush::Paint, TrMark("Paint") },
-                        { Brush::Holes, TrMark("Holes") } };
+        } brushes[] = { { Brush::Raise, TrMark("Raise") },     { Brush::Smooth, TrMark("Smooth") },
+                        { Brush::Flatten, TrMark("Flatten") }, { Brush::Paint, TrMark("Paint") },
+                        { Brush::Holes, TrMark("Holes") },     { Brush::Mask, TrMark("Mask") } };
         bool first = true;
         for (const auto& b : brushes)
         {
@@ -659,7 +667,63 @@ private:
                 ui.Hint(Tr("Cuts a way into the ground, for a cave; with Shift, fills it again. It shows once the "
                            "stroke ends."));
                 break;
+            case Brush::Mask:
+                if (m_Source.masks.empty())
+                {
+                    ui.Hint(Tr("The terrain has no mask yet: add one under Masks."));
+                    break;
+                }
+                ui.SliderField(Tr("Mask"), &m_PaintMask, 0, static_cast<int>(m_Source.masks.size()) - 1);
+                ui.ValueText(m_Source.masks[static_cast<size_t>(PaintedMask())].name.c_str());
+                ui.Hint(Tr("Paints the mask, shown in pink; with Shift, rubs it out. What reads the mask decides "
+                           "what it means."));
+                break;
             case Brush::None: break;
+        }
+    }
+
+    /// The mask the Mask brush paints, or -1 with none.
+    int PaintedMask() const
+    {
+        return m_Source.masks.empty() ? -1 : std::clamp(m_PaintMask, 0, static_cast<int>(m_Source.masks.size()) - 1);
+    }
+
+    /// The ground as the brushes draw it, from the source: its heights, its
+    /// mesh and the layers' colours on it.
+    bool MakeLive()
+    {
+        if (!HeightsFromSamples(m_Source.heights.data(), m_Source.resolution, m_Source.size, m_Source.height,
+                                m_LiveHeights) ||
+            !BuildTerrainMesh(m_LiveHeights, m_LiveMesh))
+        {
+            return false;
+        }
+        LayerColours();
+        Recolour();
+        return true;
+    }
+
+    /// Shows the ground with the painted mask on it, or goes back to the
+    /// terrain as it is drawn. Between strokes the file is read again, so
+    /// what is shown is made again from it.
+    void ShowMask(bool show)
+    {
+        if (m_Stroking || !m_Component)
+        {
+            return;
+        }
+        const std::string shown = show ? m_Loaded + "#" + std::to_string(PaintedMask()) + "#" +
+                                             std::to_string(m_Written.time_since_epoch().count())
+                                       : std::string();
+        if (shown == m_MaskShown)
+        {
+            return;
+        }
+        m_MaskShown = show && MakeLive() ? shown : std::string();
+        m_Component->ShowEditing(m_MaskShown.empty() ? nullptr : &m_LiveMesh);
+        if (Deki::AssetManager* assets = Deki::AssetManager::Get())
+        {
+            assets->AdvanceEpoch();
         }
     }
 
@@ -696,15 +760,15 @@ private:
         {
             return;
         }
-        m_StrokeBefore = m_Bytes;
-        if (!HeightsFromSamples(m_Source.heights.data(), m_Source.resolution, m_Source.size, m_Source.height,
-                                m_LiveHeights) ||
-            !BuildTerrainMesh(m_LiveHeights, m_LiveMesh))
+        if (m_Brush == Brush::Mask && PaintedMask() < 0)
         {
             return;
         }
-        LayerColours();
-        Recolour();
+        m_StrokeBefore = m_Bytes;
+        if (!MakeLive())
+        {
+            return;
+        }
         m_Stroking = true;
         m_Stroked = false;
         component.ShowEditing(&m_LiveMesh);
@@ -721,14 +785,17 @@ private:
         {
             const char* what = m_Brush == Brush::Paint   ? Tr("Paint the terrain")
                                : m_Brush == Brush::Holes ? Tr("Cut holes in the terrain")
+                               : m_Brush == Brush::Mask  ? Tr("Paint a terrain's mask")
                                                          : Tr("Shape the terrain");
             Change(what, EditorApplication::Get().GetProjectPath(), m_Loaded, m_StrokeBefore, m_Source);
             m_Loaded.clear();
         }
-        if (m_Component)
+        // The mask's brush keeps the ground it paints on showing.
+        if (m_Component && m_Brush != Brush::Mask)
         {
             m_Component->ShowEditing(nullptr);
         }
+        m_MaskShown.clear();
     }
 
     /// Each layer's photo's average colour, for the stroke's vertex colours.
@@ -769,6 +836,38 @@ private:
         spec.layerCount = m_Source.LayerCount();
         spec.average = m_Colours;
         ColourTerrainMesh(spec, m_LiveMesh);
+        // The mask being painted over it, in pink.
+        const int mask = m_Brush == Brush::Mask ? PaintedMask() : -1;
+        const int n = m_LiveMesh.resolution;
+        if (mask < 0 || m_LiveMesh.vertices.Count() != static_cast<size_t>(n) * n)
+        {
+            return;
+        }
+        const std::vector<uint8_t>& values = m_Source.masks[static_cast<size_t>(mask)].values;
+        const int side = m_Source.weightSide;
+        const float texels = static_cast<float>(side - 1) / static_cast<float>(n - 1);
+        constexpr float kPink[3] = { 255.0f, 60.0f, 190.0f };
+        for (int z = 0; z < n; ++z)
+        {
+            const int tz = std::min(side - 1, static_cast<int>(static_cast<float>(z) * texels + 0.5f));
+            for (int x = 0; x < n; ++x)
+            {
+                const int tx = std::min(side - 1, static_cast<int>(static_cast<float>(x) * texels + 0.5f));
+                const float k = static_cast<float>(values[static_cast<size_t>(tz) * side + tx]) / 255.0f * 0.75f;
+                if (k <= 0.0f)
+                {
+                    continue;
+                }
+                uint32_t& colour = m_LiveMesh.vertices[static_cast<size_t>(z) * n + x].color;
+                uint32_t mixed = colour & 0xFF000000u;
+                for (int ch = 0; ch < 3; ++ch)
+                {
+                    const float was = static_cast<float>((colour >> (ch * 8)) & 0xFFu);
+                    mixed |= static_cast<uint32_t>(was + (kPink[ch] - was) * k + 0.5f) << (ch * 8);
+                }
+                colour = mixed;
+            }
+        }
     }
 
     /// The brush at `hit` (own space) for `dt` seconds; `shift` the other way.
@@ -787,7 +886,7 @@ private:
             return t * t * (3.0f - 2.0f * t);
         };
         m_Stroked = true;
-        if (m_Brush == Brush::Paint || m_Brush == Brush::Holes)
+        if (m_Brush == Brush::Paint || m_Brush == Brush::Holes || m_Brush == Brush::Mask)
         {
             const int side = m_Source.weightSide;
             const float texel = m_Source.size / static_cast<float>(side - 1);
@@ -814,6 +913,13 @@ private:
                         m_Source.holes[t] = static_cast<uint8_t>(std::clamp(hole + 0.5f, 0.0f, 255.0f));
                         continue;
                     }
+                    if (m_Brush == Brush::Mask)
+                    {
+                        uint8_t& value = m_Source.masks[static_cast<size_t>(PaintedMask())].values[t];
+                        value = static_cast<uint8_t>(
+                            std::clamp(static_cast<float>(value) + (shift ? -amount : amount) + 0.5f, 0.0f, 255.0f));
+                        continue;
+                    }
                     // The layer up, the others down in proportion: the texel's sum stays 255.
                     uint8_t* w = &m_Source.weights[t * layers];
                     float others = 0.0f;
@@ -830,7 +936,7 @@ private:
                     }
                 }
             }
-            if (m_Brush == Brush::Paint)
+            if (m_Brush != Brush::Holes)
             {
                 Recolour();
             }
@@ -1029,6 +1135,48 @@ private:
                    "smooth faces. Baked into the ground, so it costs nothing to draw."));
     }
 
+    void DrawMasks(const std::string& projectPath, const std::string& relative)
+    {
+        auto& ui = EditorUI::Get();
+        int remove = -1;
+        for (size_t i = 0; i < m_Source.masks.size(); ++i)
+        {
+            ui.AlignTextToFramePadding();
+            ui.Text((std::to_string(i) + ": " + m_Source.masks[i].name).c_str());
+            ui.SameLine();
+            const std::string removeLabel = std::string(Tr("Remove")) + "##removeMask" + std::to_string(i);
+            if (ui.Button(removeLabel.c_str()))
+            {
+                remove = static_cast<int>(i);
+            }
+        }
+        if (remove >= 0)
+        {
+            TerrainSource after = m_Source;
+            after.masks.erase(after.masks.begin() + remove);
+            Change(Tr("Remove a terrain's mask"), projectPath, relative, m_Bytes, after);
+            m_Loaded.clear();
+        }
+        if (m_Source.masks.size() < static_cast<size_t>(kMaxTerrainMasks))
+        {
+            ui.InputText("##terrainMaskName", m_MaskName, sizeof(m_MaskName));
+            ui.SameLine();
+            if (ui.Button(TrLabel("Add Mask")) && m_MaskName[0] != 0 && m_Source.FindMask(m_MaskName) < 0)
+            {
+                TerrainSource after = m_Source;
+                if (after.AddMask(m_MaskName) >= 0)
+                {
+                    Change(Tr("Add a terrain's mask"), projectPath, relative, m_Bytes, after);
+                    m_Loaded.clear();
+                    m_MaskName[0] = 0;
+                }
+            }
+        }
+        ui.Hint(Tr("A mask is painted with the Mask brush and kept under its name for whatever reads it: where "
+                   "grass grows, where nothing is to stand. The terrain does not read it. One with nothing painted "
+                   "on it adds nothing to a build."));
+    }
+
     void ImportHeightmap(const std::string& projectPath, const std::string& relative, const std::string& picked)
     {
         // The picker gives a project path, or a GUID for an asset it lists so.
@@ -1175,6 +1323,9 @@ private:
     float m_Strength = 0.5f;
     float m_FlattenLevel = 0.3f;
     int m_PaintLayer = 0;
+    int m_PaintMask = 0;
+    char m_MaskName[kMaskNameChars] = {};  // the name being typed for a new one
+    std::string m_MaskShown;               // the file and mask the ground shows painted; empty for none
     // A stroke: the file as it was, and the ground as it goes.
     bool m_Stroking = false;
     bool m_Stroked = false;
@@ -1208,6 +1359,7 @@ public:
 "layers":{"type":"array","items":{"type":"string"},"description":"Each layer's photo: a texture's GUID or project path"},
 "heightmap":{"type":"string","description":"A greyscale image (project path) for the heights, instead of the generator"},
 "bakeGrain":{"type":"boolean"},
+"masks":{"type":"array","items":{"type":"string"},"description":"Names of empty masks to add, for terrain_mask and the Mask brush"},
 "heightBlend":{"type":"number","description":"0 to 1: layers meet by their photos' height, a ragged edge rather than a fade"},
 "photoSpan":{"type":"number","description":"Metres a photo spans on the ground (the shader's uParams.x), for heightBlend"},
 "patches":{"type":"number","description":"0 to 2: how patchy the ground's colour is (1 as a meadow is, 0 one colour a layer)"},
@@ -1288,6 +1440,18 @@ public:
             {
                 error = args["heightmap"].get<std::string>() + ": " + error;
                 return false;
+            }
+        }
+        if (args.contains("masks") && args["masks"].is_array())
+        {
+            for (const json& mask : args["masks"])
+            {
+                if (!mask.is_string() || s.AddMask(mask.get<std::string>()) < 0)
+                {
+                    error = "a mask needs a name of up to " + std::to_string(kMaskNameChars - 1) +
+                            " bytes, and a terrain has at most " + std::to_string(kMaxTerrainMasks);
+                    return false;
+                }
             }
         }
         const float peakSlope = args.value("peakSlope", 0.0f);
@@ -1389,6 +1553,183 @@ public:
 };
 
 REGISTER_EDITOR(WearTerrainPeaksTool)
+
+class TerrainMaskTool : public CliTool
+{
+public:
+    const char* GetToolName() const override { return "terrain_mask"; }
+    const char* GetToolDescription() const override
+    {
+        return "Paint a mask of a .terrain file: a disc round a place, or all of it. A mask is kept under its name "
+               "for whatever reads it (TerrainComponent::FindMask, MaskAt); it is made when the terrain has none of "
+               "that name.";
+    }
+    const char* GetInputSchema() const override
+    {
+        return R"JSON({"type":"object","properties":{
+"path":{"type":"string","description":"Project-relative, e.g. assets/terrains/ground.terrain"},
+"mask":{"type":"string","description":"The mask's name"},
+"value":{"type":"number","description":"0 to 1: how much of the mask is laid (default 1; 0 rubs out)"},
+"x":{"type":"number","description":"The disc's middle, metres from the terrain's middle"},
+"z":{"type":"number"},
+"radius":{"type":"number","description":"Metres; its edge fades. Without it, the whole terrain is filled"},
+"remove":{"type":"boolean","description":"Removes the mask instead"}},
+"required":["path","mask"]})JSON";
+    }
+
+    bool Run(const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
+             std::string& error) override
+    {
+        const json args = json::parse(argsJson.empty() ? "{}" : argsJson, nullptr, false);
+        if (!args.is_object() || !args.contains("path") || !args.contains("mask") || !args["mask"].is_string())
+        {
+            error = "needs a path and a mask";
+            return false;
+        }
+        const std::string relative = args["path"].get<std::string>();
+        const std::string name = args["mask"].get<std::string>();
+        TerrainSource s;
+        if (!LoadSource((fs::path(context.projectPath) / relative).string(), s, error))
+        {
+            return false;
+        }
+        if (args.value("remove", false))
+        {
+            if (const int32_t found = s.FindMask(name); found >= 0)
+            {
+                s.masks.erase(s.masks.begin() + found);
+            }
+        }
+        else
+        {
+            const int32_t mask = s.AddMask(name);
+            if (mask < 0)
+            {
+                error = "a mask needs a name of up to " + std::to_string(kMaskNameChars - 1) +
+                        " bytes, and a terrain has at most " + std::to_string(kMaxTerrainMasks);
+                return false;
+            }
+            std::vector<uint8_t>& values = s.masks[static_cast<size_t>(mask)].values;
+            const float value = std::clamp(args.value("value", 1.0f), 0.0f, 1.0f) * 255.0f;
+            const float radius = args.value("radius", 0.0f);
+            if (radius <= 0.0f)
+            {
+                std::fill(values.begin(), values.end(), static_cast<uint8_t>(value + 0.5f));
+            }
+            else
+            {
+                const float cx = args.value("x", 0.0f);
+                const float cz = args.value("z", 0.0f);
+                const int side = s.weightSide;
+                const float texel = s.size / static_cast<float>(side - 1);
+                const float half = s.size * 0.5f;
+                for (int z = 0; z < side; ++z)
+                {
+                    for (int x = 0; x < side; ++x)
+                    {
+                        const float dx = static_cast<float>(x) * texel - half - cx;
+                        const float dz = static_cast<float>(z) * texel - half - cz;
+                        const float d = std::sqrt(dx * dx + dz * dz) / radius;
+                        if (d >= 1.0f)
+                        {
+                            continue;
+                        }
+                        // Whole to four fifths of the way out, then fading.
+                        const float k = std::min(1.0f, (1.0f - d) * 5.0f);
+                        uint8_t& at = values[static_cast<size_t>(z) * side + x];
+                        at = static_cast<uint8_t>(static_cast<float>(at) + (value - static_cast<float>(at)) * k + 0.5f);
+                    }
+                }
+            }
+        }
+        if (!SaveSource(context.projectPath, relative, s))
+        {
+            error = "could not write " + relative;
+            return false;
+        }
+        if (context.refreshAsset)
+        {
+            context.refreshAsset(relative);
+        }
+        json names = json::array();
+        for (const TerrainMask& mask : s.masks)
+        {
+            names.push_back(mask.name);
+        }
+        resultJson = json{ { "path", relative }, { "masks", names } }.dump();
+        return true;
+    }
+};
+
+REGISTER_EDITOR(TerrainMaskTool)
+
+class TerrainAtTool : public CliTool
+{
+public:
+    const char* GetToolName() const override { return "terrain_at"; }
+    const char* GetToolDescription() const override
+    {
+        return "What lies at a place of a terrain, as a game reads it (TerrainComponent's HeightAt, NormalAt, "
+               "ColourAt, LayersAt, MaskAt): its height, which way it faces, its colour, its layers' shares and "
+               "its masks.";
+    }
+    const char* GetInputSchema() const override
+    {
+        return R"JSON({"type":"object","properties":{
+"path":{"type":"string","description":"The .terrain file, project-relative"},
+"x":{"type":"number","description":"Metres from the terrain's middle"},
+"z":{"type":"number"}},
+"required":["path","x","z"]})JSON";
+    }
+
+    bool Run(const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
+             std::string& error) override
+    {
+        (void)context;
+        const json args = json::parse(argsJson.empty() ? "{}" : argsJson, nullptr, false);
+        if (!args.is_object() || !args.contains("path"))
+        {
+            error = "needs a path";
+            return false;
+        }
+        Deki::AssetRef<TerrainAsset> ref;
+        ref.guid = AssetDatabase::AssetPathToGUID(args["path"].get<std::string>());
+        const TerrainAsset* asset = ref.HasGuid() ? ref.Get() : nullptr;
+        if (!asset || !asset->Valid())
+        {
+            error = "no baked terrain for " + args["path"].get<std::string>();
+            return false;
+        }
+        const float x = args.value("x", 0.0f);
+        const float z = args.value("z", 0.0f);
+        const Deki::Vector3 normal = asset->NormalAt(x, z);
+        float rgb[3];
+        asset->ColourAt(x, z, rgb);
+        float shares[kMaxTerrainLayers];
+        asset->LayersAt(x, z, shares, asset->LayerCount());
+        json layers = json::array();
+        for (int32_t i = 0; i < asset->LayerCount(); ++i)
+        {
+            layers.push_back(std::round(shares[i] * 1000.0f) / 1000.0f);
+        }
+        json masks = json::object();
+        for (int32_t i = 0; i < asset->MaskCount(); ++i)
+        {
+            masks[asset->MaskName(i)] = std::round(asset->MaskAt(i, x, z) * 1000.0f) / 1000.0f;
+        }
+        resultJson = json{
+            { "height", asset->Heights().Sample(x, z) },
+            { "normal", { normal.x, normal.y, normal.z } },
+            { "colour", { rgb[0], rgb[1], rgb[2] } },
+            { "layers", layers },
+            { "masks", masks },
+            { "revision", asset->Revision() }
+        }.dump();
+        return true;
+    }
+};
+
+REGISTER_EDITOR(TerrainAtTool)
 
 // ---------------------------------------------------------------------------
 // The bake, for the editor's cache and for each build

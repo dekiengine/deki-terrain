@@ -17,6 +17,9 @@
 //             steep ground) is the shader's
 //   weights   how much of each layer lies where: a byte a layer a texel,
 //             painted or laid by rules
+//   masks     painted for others to read, each under a name and the
+//             weights' size: where grass grows, where nothing is to stand.
+//             One with nothing painted on it is not baked
 //
 // It also keeps the generator's settings and the rules, so either can be run
 // again. Nothing of it reaches a game but through the bake.
@@ -42,6 +45,12 @@ struct TerrainLayer
     bool operator==(const TerrainLayer&) const = default;
 };
 
+struct TerrainMask
+{
+    std::string name;             // up to kMaskNameChars - 1 bytes
+    std::vector<uint8_t> values;  // weightSide x weightSide, 255 for all of it
+};
+
 struct TerrainSource
 {
     int32_t resolution = 257;
@@ -62,12 +71,18 @@ struct TerrainSource
     std::vector<uint16_t> heights;  // resolution x resolution
     std::vector<uint8_t> holes;     // weightSide x weightSide
     std::vector<uint8_t> weights;   // weightSide x weightSide x layers
+    std::vector<TerrainMask> masks;
     TerrainSpec generator;
     PaintRules rules;
 
     int32_t LayerCount() const { return static_cast<int32_t>(layers.size()); }
+    /// The mask of that name, or -1.
+    int32_t FindMask(const std::string& name) const;
+    /// The mask of that name, made empty when there is none; -1 when there
+    /// is no room for another or the name is empty or too long.
+    int32_t AddMask(const std::string& name);
     /// Heights, holes and weights of the right sizes: flat at `level` (0 to
-    /// 1 of the height), no holes, all first layer.
+    /// 1 of the height), no holes, all first layer, the masks empty.
     void Reset(float level);
     bool Valid() const;
 };

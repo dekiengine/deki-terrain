@@ -48,7 +48,14 @@ struct SourceHeader
     // A hundredth each, and 1: 0 in a file from before them, which is 1.
     uint8_t patches = 0;
     uint8_t crags = 0;
-    uint8_t padding2 = 0;
+    // A SourceMask and its values each, after the weights; 0 in a file from
+    // before them.
+    uint8_t maskCount = 0;
+};
+
+struct SourceMask
+{
+    char name[kMaskNameChars] = {};
 };
 
 struct SourceLayer
@@ -123,13 +130,52 @@ void TerrainSource::Reset(float level)
     {
         weights[t * layers.size()] = 255;
     }
+    for (TerrainMask& mask : masks)
+    {
+        mask.values.assign(HoleCount(weightSide), 0);
+    }
+}
+
+int32_t TerrainSource::FindMask(const std::string& name) const
+{
+    for (size_t i = 0; i < masks.size(); ++i)
+    {
+        if (masks[i].name == name)
+        {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return -1;
+}
+
+int32_t TerrainSource::AddMask(const std::string& name)
+{
+    if (const int32_t found = FindMask(name); found >= 0)
+    {
+        return found;
+    }
+    if (name.empty() || name.size() >= static_cast<size_t>(kMaskNameChars) ||
+        masks.size() >= static_cast<size_t>(kMaxTerrainMasks))
+    {
+        return -1;
+    }
+    masks.push_back({ name, std::vector<uint8_t>(HoleCount(weightSide), 0) });
+    return static_cast<int32_t>(masks.size()) - 1;
 }
 
 bool TerrainSource::Valid() const
 {
+    for (const TerrainMask& mask : masks)
+    {
+        if (mask.values.size() != HoleCount(weightSide) || mask.name.size() >= static_cast<size_t>(kMaskNameChars))
+        {
+            return false;
+        }
+    }
     return resolution == ChunkedResolution(resolution) && !layers.empty() && LayerCount() <= kMaxTerrainLayers &&
            weightSide >= 2 && heights.size() == HeightCount(resolution) && holes.size() == HoleCount(weightSide) &&
-           weights.size() == WeightCount(weightSide, LayerCount()) && size > 0.0f && height > 0.0f;
+           weights.size() == WeightCount(weightSide, LayerCount()) && size > 0.0f && height > 0.0f &&
+           masks.size() <= static_cast<size_t>(kMaxTerrainMasks);
 }
 
 bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
@@ -166,7 +212,9 @@ bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
 
     const size_t layerBytes = sizeof(SourceLayer) * source.layers.size();
     const size_t heightBytes = source.heights.size() * sizeof(uint16_t);
-    out.resize(sizeof(h) + layerBytes + heightBytes + source.holes.size() + source.weights.size());
+    h.maskCount = static_cast<uint8_t>(source.masks.size());
+    const size_t maskBytes = source.masks.size() * (sizeof(SourceMask) + source.holes.size());
+    out.resize(sizeof(h) + layerBytes + heightBytes + source.holes.size() + source.weights.size() + maskBytes);
     uint8_t* at = out.data();
     std::memcpy(at, &h, sizeof(h));
     at += sizeof(h);
@@ -182,6 +230,16 @@ bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
     std::memcpy(at, source.holes.data(), source.holes.size());
     at += source.holes.size();
     std::memcpy(at, source.weights.data(), source.weights.size());
+    at += source.weights.size();
+    for (const TerrainMask& mask : source.masks)
+    {
+        SourceMask m;
+        std::memcpy(m.name, mask.name.data(), mask.name.size());
+        std::memcpy(at, &m, sizeof(m));
+        at += sizeof(m);
+        std::memcpy(at, mask.values.data(), mask.values.size());
+        at += mask.values.size();
+    }
     return true;
 }
 
@@ -214,7 +272,13 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
     const size_t heightBytes = HeightCount(h.resolution) * sizeof(uint16_t);
     const size_t holeBytes = HoleCount(h.weightSide);
     const size_t weightBytes = WeightCount(h.weightSide, h.layerCount);
-    if (size < sizeof(h) + layerBytes + heightBytes + holeBytes + weightBytes)
+    if (h.maskCount > kMaxTerrainMasks)
+    {
+        error = "a terrain file with sizes out of range";
+        return false;
+    }
+    const size_t maskBytes = static_cast<size_t>(h.maskCount) * (sizeof(SourceMask) + holeBytes);
+    if (size < sizeof(h) + layerBytes + heightBytes + holeBytes + weightBytes + maskBytes)
     {
         error = "the file ends before the terrain does";
         return false;
@@ -259,6 +323,17 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
     s.holes.assign(at, at + holeBytes);
     at += holeBytes;
     s.weights.assign(at, at + weightBytes);
+    at += weightBytes;
+    s.masks.resize(h.maskCount);
+    for (TerrainMask& mask : s.masks)
+    {
+        SourceMask m;
+        std::memcpy(&m, at, sizeof(m));
+        at += sizeof(m);
+        mask.name.assign(m.name, strnlen(m.name, kMaskNameChars - 1));
+        mask.values.assign(at, at + holeBytes);
+        at += holeBytes;
+    }
     out = std::move(s);
     return true;
 }
@@ -433,6 +508,29 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
     if (anyHole)
     {
         out.AdoptHoles(std::move(coverage), side);
+    }
+    // The masks with something painted on them.
+    std::vector<const char*> names;
+    for (const TerrainMask& mask : source.masks)
+    {
+        if (std::any_of(mask.values.begin(), mask.values.end(), [](uint8_t value) { return value != 0; }))
+        {
+            names.push_back(mask.name.c_str());
+        }
+    }
+    Deki::Buffer<uint8_t> painted;
+    if (!names.empty() && painted.Allocate(names.size() * HoleCount(side), Deki::Memory::External))
+    {
+        size_t at = 0;
+        for (const TerrainMask& mask : source.masks)
+        {
+            if (at < names.size() && names[at] == mask.name.c_str())
+            {
+                std::memcpy(painted.Data() + at * HoleCount(side), mask.values.data(), HoleCount(side));
+                ++at;
+            }
+        }
+        out.AdoptMasks(names.data(), static_cast<int32_t>(names.size()), std::move(painted), side);
     }
     return true;
 }
