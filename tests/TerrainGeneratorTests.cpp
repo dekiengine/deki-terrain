@@ -112,8 +112,8 @@ TEST(TerrainGenerator, PackedPiecesOwnTheirCorners)
     for (uint32_t i = 0; i < grid.IndexCount(); ++i)
     {
         ASSERT_LT(packed.indices[i], packed.VertexCount());
-        const Deki3D::VertexPNTC& was = grid.vertices[grid.indices[i]];
-        const Deki3D::VertexPNTC& is = packed.vertices[packed.indices[i]];
+        const Deki3D::VertexPNTCD& was = grid.vertices[grid.indices[i]];
+        const Deki3D::VertexPNTCD& is = packed.vertices[packed.indices[i]];
         ASSERT_EQ(was.position.x, is.position.x);
         ASSERT_EQ(was.position.y, is.position.y);
         ASSERT_EQ(was.position.z, is.position.z);
@@ -275,7 +275,7 @@ TEST(TerrainGenerator, MeshIsWellFormed)
     }
     for (uint32_t i = 0; i < mesh.VertexCount(); ++i)
     {
-        const Deki3D::VertexPNTC& vertex = mesh.vertices[i];
+        const Deki3D::VertexPNTCD& vertex = mesh.vertices[i];
         const float length = std::sqrt(vertex.normal.x * vertex.normal.x + vertex.normal.y * vertex.normal.y +
                                        vertex.normal.z * vertex.normal.z);
         ASSERT_NEAR(length, 1.0f, 0.01f);

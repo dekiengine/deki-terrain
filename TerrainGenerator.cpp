@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace DekiTerrain
@@ -16,7 +17,7 @@ namespace
 {
 
 using Deki::Vector3;
-using Deki3D::VertexPNTC;
+using Deki3D::VertexPNTCD;
 
 constexpr float kTwoPi = 6.2831853f;
 // A corner's shade, ridges lighter and hollows darker, runs up to about this:
@@ -935,7 +936,7 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             shade *= 0.55f + 0.45f * SkySeen(heights, x, z, step);
 
             const size_t i = static_cast<size_t>(z) * n + x;
-            VertexPNTC& vertex = out.vertices[i];
+            VertexPNTCD& vertex = out.vertices[i];
             vertex.position = Vector3(wx - half, y, wz - half);
             vertex.normal = normal;
             // Where it is on the ground, 0 to 1 each way: where the terrain
@@ -943,6 +944,9 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             vertex.u = static_cast<float>(x) / static_cast<float>(n - 1);
             vertex.v = static_cast<float>(z) / static_cast<float>(n - 1);
             vertex.color = Packed(255.0f * shade, 255.0f * shade, 255.0f * shade);
+            // All of the first layer, until the ground is painted (PaintTerrainMesh).
+            std::memset(vertex.data, 0, sizeof(vertex.data));
+            vertex.data[0] = 255;
 
             const auto byte = [](float v) { return static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f)); };
             uint8_t* surface = out.surface.Data() + i * 4;
@@ -1057,7 +1061,7 @@ bool PackTerrainMesh(TerrainMesh& mesh)
         seenIn[i] = kNone;
     }
     // Two passes over the same walk: the first counts, the second copies.
-    Deki::Buffer<Deki3D::VertexPNTC> packed;
+    Deki::Buffer<Deki3D::VertexPNTCD> packed;
     for (int pass = 0; pass < 2; ++pass)
     {
         uint32_t next = 0;

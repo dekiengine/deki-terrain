@@ -13,8 +13,8 @@
 // The mesh is one grid of corners, cut into pieces, each with coarser levels
 // of detail. Hollows are darker and ridges lighter, and valleys see less of
 // the sky, as terrain tools bake it: that shade is in the vertices' colour,
-// grey until the ground's layers colour them (ColourTerrainMesh), and in the
-// surface the ground map is made from.
+// grey until the ground's layers colour them (PaintTerrainMesh), and in the
+// surface the shape map is made from.
 //
 // The heights are made in the editor (the generator here, a heightmap, the
 // brushes) and baked with the rest; a game only loads them.
@@ -97,7 +97,8 @@ struct TerrainMesh
 {
     // The grid's corners, row by row, `resolution` to a side.
     // After PackTerrainMesh, piece by piece instead.
-    Deki::Buffer<Deki3D::VertexPNTC> vertices;
+    // Each with a byte a layer (VertexPNTCD::data), PaintTerrainMesh's.
+    Deki::Buffer<Deki3D::VertexPNTCD> vertices;
     // Every piece at every level, where its TerrainChunk says.
     Deki::Buffer<uint32_t> indices;
     // `chunksAcross` to a side, row by row.
@@ -140,7 +141,7 @@ DEKI_TERRAIN_API bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& o
 DEKI_TERRAIN_API bool WearPeaks(float* heights, int32_t resolution, float size, float steepest, float radius);
 
 /// The mesh that draws `heights`, its colours grey shade until
-/// ColourTerrainMesh. `holes`, when given, is a byte a cell
+/// PaintTerrainMesh. `holes`, when given, is a byte a cell
 /// ((resolution - 1) to a side, row by row), non-zero for a cell left out: a
 /// way into a cave. A coarser level keeps a hole's shape: where one of its
 /// cells holds part of a hole, it is drawn with the finest cells there.

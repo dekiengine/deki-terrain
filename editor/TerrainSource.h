@@ -12,9 +12,9 @@
 //   holes     a mask the weights' size, a byte a texel, 255 where the ground
 //             is left out: a way into a cave. Cells it covers wholly are cut
 //             from the mesh; its edge is cut finer by an alpha test
-//   layers    each a photo (a texture in the project) laid where it is
-//             painted; how a shader draws it (tiling, from the side on
-//             steep ground) is the shader's
+//   layers    up to kMaxTerrainLayers, each painted where it lies and
+//             coloured as its photo (a texture in the project) is on
+//             average; what a shader draws for it close by is the shader's
 //   weights   how much of each layer lies where: a byte a layer a texel,
 //             painted or laid by rules
 //   masks     painted for others to read, each under a name and the
@@ -56,14 +56,8 @@ struct TerrainSource
     int32_t resolution = 257;
     float size = 240.0f;
     float height = 40.0f;
-    bool bakeGrain = true;  // the base layers' grain, for a shader that reads it
-    // How far layers meet by height rather than fading into each other, 0
-    // to 1 (GroundMapSpec::heightBlend), and how many metres a photo spans
-    // on the ground where they do (the shader's uParams.x; 6 as it draws).
-    float heightBlend = 0.0f;
-    float photoSpan = 6.0f;
     // How patchy the ground's colour is, and how craggy its steep faces
-    // (GroundMapSpec's patches and crags): 0 to 2, 1 as nature has them.
+    // (GroundSpec's patches and crags): 0 to 2, 1 as nature has them.
     float patches = 1.0f;
     float crags = 1.0f;
     std::vector<TerrainLayer> layers = std::vector<TerrainLayer>(4);
@@ -103,7 +97,7 @@ bool WearTerrainPeaks(TerrainSource& source, float steepest, float radius);
 bool PaintTerrainByRules(TerrainSource& source);
 
 /// Bakes `source` into `out`, `photos` its layers' images in order (an
-/// invalid one leaves that layer grey and without grain).
+/// invalid one leaves that layer grey).
 bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, TerrainAsset& out);
 
 }  // namespace DekiTerrain

@@ -17,14 +17,14 @@ namespace DekiTerrain
 
 DEKI_CATEGORY("3D")
 DEKI_DISPLAY_NAME("Terrain")
-/// How much of the ground's fine detail the terrain's shader draws. Each
-/// step up is one more read of an image for every pixel of ground; the
-/// program made for a step has nothing of the steps above it.
+/// How much of the ground's fine detail the terrain's shader draws (its
+/// uVariant). Each step up is one more read of an image for every pixel of
+/// ground; the program made for a step has nothing of the steps above it.
 enum class TerrainDetail : uint8_t
 {
-    Low = 0,     // the ground map alone: colour and light, no grain. The cheapest
-    Medium = 1,  // and the layers' grain: the photos' fine detail
-    High = 2,    // and the grain's relief: its bumps catch the strongest light
+    Low = 0,     // the layers' colours and the shape map's light alone. The cheapest
+    Medium = 1,  // and each layer's photo close by
+    High = 2,    // and the photos' relief: their bumps catch the strongest light
 };
 
 DEKI_DESCRIPTION("Draws ground made in the editor: its heights, holes and painted layers, baked so nothing is made "
@@ -44,17 +44,16 @@ public:
     float pixelError = 3.0f;
 
     DEKI_TOOLTIP("How much fine detail the ground is drawn with, where the Mesh's Shader is the terrain's. Low: its "
-                 "colour and light alone, the cheapest. Medium: the layers' grain as well, the photos' fine detail. "
-                 "High: the grain's relief too, so its bumps catch the sun, as bump mapping does. Each step is one "
-                 "more image read for every pixel of ground: on a small handheld's GPU about a twentieth of a "
-                 "frame each with the ground over half the screen.")
+                 "layers' colours and light alone, the cheapest. Medium: each layer's photo close by, one image "
+                 "read for every pixel of ground, two near an edge between layers. High: the photos' relief too, so their bumps catch the sun, "
+                 "as bump mapping does: one more read.")
     DEKI_EXPORT
     TerrainDetail detail = TerrainDetail::Medium;
 
     DEKI_GROUP("Shader")
-    DEKI_TOOLTIP("A texture of your own for the Mesh's shader, as uTexture3. The terrain gives it uTexture1, the "
-                 "ground map, and uTexture2, the grain; past four layers uTexture2 is each texel's two strongest "
-                 "layers and uTextureArray their grain.")
+    DEKI_TOOLTIP("A texture of your own for the Mesh's shader, as uTexture3. The terrain gives the shader uTexture1, "
+                 "its shape map, uTextureArray, each layer's photo, and each corner's layers as f.data0 and f.data1, "
+                 "a share each.")
     DEKI_EXPORT
     Deki::AssetRef<Deki2D::Sprite> shaderTexture3;
 
@@ -115,6 +114,8 @@ public:
     /// none that is off the screen.
     const Deki3D::Mesh3D* ProvideMeshSeen(const Deki3D::MeshView& view, float pixelsAcross) override;
     const Deki3D::Material3D* ProvideMaterials(uint16_t& outCount) override;
+    /// Drawn after what stands on it, so its pixels they hide are not shaded.
+    bool IsGround() const override { return true; }
 
     /// The triangles the last view drew, and the finest ground's, for a
     /// tool to show what the pieces save.

@@ -947,28 +947,22 @@ private:
         const Photos photos = LoadPhotos(m_Source, EditorApplication::Get().GetProjectPath());
         for (int i = 0; i < m_Source.LayerCount(); ++i)
         {
-            GroundPhoto made;
-            if (photos.images[static_cast<size_t>(i)].Valid())
-            {
-                BuildGroundPhoto(photos.images[static_cast<size_t>(i)], made);
-            }
-            for (int ch = 0; ch < 3; ++ch)
-            {
-                m_Colours[i][ch] = made.average[ch];
-            }
+            AverageColour(photos.images[static_cast<size_t>(i)], m_Colours[i]);
         }
     }
 
     void Recolour()
     {
-        GroundMapSpec spec;
+        GroundSpec spec;
         spec.surface = m_LiveMesh.surface.Data();
         spec.surfaceResolution = m_LiveMesh.resolution;
         spec.weights = m_Source.weights.data();
         spec.weightSide = m_Source.weightSide;
         spec.layerCount = m_Source.LayerCount();
-        spec.average = m_Colours;
-        ColourTerrainMesh(spec, m_LiveMesh);
+        spec.colours = m_Colours;
+        spec.size = m_Source.size;
+        spec.patches = m_Source.patches;
+        PaintTerrainMesh(spec, m_LiveMesh);
         // The mask being painted over it, in pink.
         const int mask = m_Brush == Brush::Mask ? PaintedMask() : -1;
         const int n = m_LiveMesh.resolution;
@@ -1138,7 +1132,7 @@ private:
         {
             for (int x = std::max(0, x0 - 1); x <= std::min(n - 1, x1 + 1); ++x)
             {
-                Deki3D::VertexPNTC& v = m_LiveMesh.vertices[static_cast<size_t>(z) * n + x];
+                Deki3D::VertexPNTCD& v = m_LiveMesh.vertices[static_cast<size_t>(z) * n + x];
                 v.position.y = m_LiveHeights.At(x, z);
                 const float hx = m_LiveHeights.At(x + 1, z) - m_LiveHeights.At(x - 1, z);
                 const float hz = m_LiveHeights.At(x, z + 1) - m_LiveHeights.At(x, z - 1);
@@ -1227,25 +1221,8 @@ private:
             Change(Tr("Add a terrain layer"), projectPath, relative, m_Bytes, after);
             m_Loaded.clear();
         }
-        bool grain = m_Source.bakeGrain;
-        if (ui.Checkbox(Tr("Bake Grain"), &grain))
-        {
-            TerrainSource after = m_Source;
-            after.bakeGrain = grain;
-            Change(Tr("Bake a terrain's grain"), projectPath, relative, m_Bytes, after);
-            m_Loaded.clear();
-        }
-        ui.Hint(Tr("The first four layers cost no more than one to draw; more mix into the colour."));
-        float blend = m_Source.heightBlend;
-        if (ui.SliderField(Tr("Height Blend"), &blend, 0.0f, 1.0f))
-        {
-            TerrainSource after = m_Source;
-            after.heightBlend = blend;
-            Change(Tr("Blend a terrain's layers by height"), projectPath, relative, m_Bytes, after);
-            m_Loaded.clear();
-        }
-        ui.Hint(Tr("Where layers meet, the one whose photo stands higher wins: a ragged, natural edge rather than a "
-                   "fade. Baked into the ground, so it costs nothing to draw."));
+        ui.Hint(Tr("Up to eight layers, each drawn with its photo. Each corner of the ground carries how much of each "
+                   "lies there, and the Mesh's shader gets every layer's photo to draw as it likes."));
         float patches = m_Source.patches;
         if (ui.SliderField(Tr("Patches"), &patches, 0.0f, 2.0f))
         {
@@ -1493,10 +1470,7 @@ public:
 "resolution":{"type":"integer"},"size":{"type":"number"},"height":{"type":"number"},
 "layers":{"type":"array","items":{"type":"string"},"description":"Each layer's photo: a texture's GUID or project path"},
 "heightmap":{"type":"string","description":"A greyscale image (project path) for the heights, instead of the generator"},
-"bakeGrain":{"type":"boolean"},
 "masks":{"type":"array","items":{"type":"string"},"description":"Names of empty masks to add, for terrain_mask and the Mask brush"},
-"heightBlend":{"type":"number","description":"0 to 1: layers meet by their photos' height, a ragged edge rather than a fade"},
-"photoSpan":{"type":"number","description":"Metres a photo spans on the ground (the shader's uParams.x), for heightBlend"},
 "patches":{"type":"number","description":"0 to 2: how patchy the ground's colour is (1 as a meadow is, 0 one colour a layer)"},
 "crags":{"type":"number","description":"0 to 2: how far ledges and lumps of rock stand out of steep ground (0 smooth faces)"},
 "peakSlope":{"type":"number","description":"Degrees: no summit stays steeper (0: as made)"},
@@ -1519,9 +1493,6 @@ public:
         s.resolution = args.value("resolution", s.resolution);
         s.size = args.value("size", s.size);
         s.height = args.value("height", s.height);
-        s.bakeGrain = args.value("bakeGrain", s.bakeGrain);
-        s.heightBlend = args.value("heightBlend", s.heightBlend);
-        s.photoSpan = args.value("photoSpan", s.photoSpan);
         s.patches = args.value("patches", s.patches);
         s.crags = args.value("crags", s.crags);
         if (args.contains("layers") && args["layers"].is_array() && !args["layers"].empty())

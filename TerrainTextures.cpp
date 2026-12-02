@@ -134,145 +134,103 @@ uint8_t Byte(float v)
 
 }  // namespace
 
-bool BuildGroundPhoto(const GroundImage& photo, GroundPhoto& out)
+bool AverageColour(const GroundImage& photo, float rgb[3])
 {
+    rgb[0] = rgb[1] = rgb[2] = 0.5f;
     if (!photo.Valid())
     {
         return false;
     }
-    constexpr int kSide = kGroundPhotoSide;
-    constexpr size_t kTexels = static_cast<size_t>(kSide) * kSide;
-    if (!out.grain.Allocate(kTexels, Deki::Memory::External))
-    {
-        DEKI_LOG_ERROR("deki-terrain: no room for a ground photo's grain, %d x %d", kSide, kSide);
-        return false;
-    }
-    // A photo smaller than its place is read between its texels; a larger one
-    // is averaged a few texels at a time, so it does not sparkle. Its
-    // brightness, as the eye weighs red, green and blue, kept whole until
-    // the average is known.
-    Deki::Buffer<float> bright;
-    if (!bright.Allocate(kTexels, Deki::Memory::External))
-    {
-        DEKI_LOG_ERROR("deki-terrain: no room for a ground photo's grain, %d x %d", kSide, kSide);
-        return false;
-    }
-    const int taps = std::clamp(std::max(photo.width, photo.height) / kSide, 1, 4);
-    const float share = 1.0f / static_cast<float>(taps * taps);
+    // A sample every few texels is plenty for an average, read between
+    // texels so a small photo counts as a large one does.
+    constexpr int kTaps = 64;
     double sum[3] = { 0.0, 0.0, 0.0 };
-    double brightness = 0.0;
-    uint8_t* grain = out.grain.Data();
-    for (int y = 0; y < kSide; ++y)
+    for (int y = 0; y < kTaps; ++y)
     {
-        for (int x = 0; x < kSide; ++x)
+        for (int x = 0; x < kTaps; ++x)
         {
-            Rgba c;
-            for (int ty = 0; ty < taps; ++ty)
-            {
-                for (int tx = 0; tx < taps; ++tx)
-                {
-                    const float u = (static_cast<float>(x * taps + tx) + 0.5f) / static_cast<float>(kSide * taps);
-                    const float v = (static_cast<float>(y * taps + ty) + 0.5f) / static_cast<float>(kSide * taps);
-                    const Rgba t = Sample(photo, u, v);
-                    c.r += t.r;
-                    c.g += t.g;
-                    c.b += t.b;
-                }
-            }
-            c.r *= share;
-            c.g *= share;
-            c.b *= share;
+            const Rgba c =
+                Sample(photo, (static_cast<float>(x) + 0.5f) / kTaps, (static_cast<float>(y) + 0.5f) / kTaps);
             sum[0] += c.r;
             sum[1] += c.g;
             sum[2] += c.b;
-            const float here = c.r * 0.299f + c.g * 0.587f + c.b * 0.114f;
-            brightness += here;
-            bright[static_cast<size_t>(y) * kSide + x] = here;
         }
     }
     for (int ch = 0; ch < 3; ++ch)
     {
-        out.average[ch] = static_cast<float>(sum[ch] / kTexels) / 255.0f;
-    }
-    // Each texel against the brightness round it, halved: 128 is that, and
-    // twice it is as light as a texel can be. Round it and not the whole
-    // photo's, so its lighter and darker patches are left out: laid side by
-    // side over a field, those are what shows the photo repeat, and its
-    // fine detail is what a grain is for. The average round a texel is over
-    // a box an eighth of the photo to each side, taken twice so it has no
-    // corners, and round the photo's edges as it repeats. A black photo has
-    // no grain.
-    const float average = static_cast<float>(brightness / kTexels);
-    if (average <= 0.5f)
-    {
-        std::memset(grain, 128, kTexels);
-        return true;
-    }
-    Deki::Buffer<float> round;
-    Deki::Buffer<float> line;
-    if (!round.Allocate(kTexels, Deki::Memory::External) || !line.Allocate(kSide, Deki::Memory::External))
-    {
-        DEKI_LOG_ERROR("deki-terrain: no room for a ground photo's grain, %d x %d", kSide, kSide);
-        return false;
-    }
-    std::memcpy(round.Data(), bright.Data(), kTexels * sizeof(float));
-    constexpr int kReach = kSide / 8;
-    const float part = 1.0f / static_cast<float>(kReach * 2 + 1);
-    for (int pass = 0; pass < 4; ++pass)
-    {
-        // Along the rows, then down the columns; twice.
-        const bool down = (pass & 1) != 0;
-        for (int a = 0; a < kSide; ++a)
-        {
-            const auto at = [&](int b) -> float&
-            {
-                const int wrapped = b & (kSide - 1);
-                return round[down ? static_cast<size_t>(wrapped) * kSide + a
-                                  : static_cast<size_t>(a) * kSide + wrapped];
-            };
-            float sum = 0.0f;
-            for (int b = -kReach; b <= kReach; ++b)
-            {
-                sum += at(b);
-            }
-            for (int b = 0; b < kSide; ++b)
-            {
-                line[b] = sum * part;
-                sum += at(b + kReach + 1) - at(b - kReach);
-            }
-            for (int b = 0; b < kSide; ++b)
-            {
-                at(b) = line[b];
-            }
-        }
-    }
-    for (size_t i = 0; i < kTexels; ++i)
-    {
-        // Against the photo's own average where it is nearly black round a texel.
-        // (The sums drift by a hair: a flat photo is to come out at half way exactly.)
-        grain[i] = Byte(bright[i] * 0.5f / std::max(round[i], average * 0.25f) + 0.0005f);
+        rgb[ch] = static_cast<float>(sum[ch] / (kTaps * kTaps) / 255.0);
     }
     return true;
 }
 
-bool BuildGroundGrain(const GroundPhoto* photos, int count, Deki::Buffer<uint8_t>& out)
+bool BuildLayerTextures(const GroundImage* photos, int count, Deki::Buffer<uint8_t>& out)
 {
-    constexpr size_t kTexels = static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide;
-    if (!out.Allocate(kTexels * 4, Deki::Memory::External))
+    constexpr int kSide = kLayerTextureSide;
+    constexpr size_t kTexels = static_cast<size_t>(kSide) * kSide;
+    count = std::clamp(count, 1, kMaxTerrainLayers);
+    Deki::Buffer<float> rgb;
+    if (!rgb.Allocate(kTexels * 3, Deki::Memory::External) ||
+        !out.Allocate(kTexels * 4 * static_cast<size_t>(count), Deki::Memory::External))
     {
-        DEKI_LOG_ERROR("deki-terrain: no room for the ground's grain, %d x %d", kGroundPhotoSide, kGroundPhotoSide);
+        DEKI_LOG_ERROR("deki-terrain: no room for %d layer textures, %d x %d", count, kSide, kSide);
         return false;
     }
-    std::memset(out.Data(), 128, out.Count());
-    for (int layer = 0; layer < std::min(count, kBaseLayers); ++layer)
+    for (int layer = 0; layer < count; ++layer)
     {
-        if (!photos || photos[layer].grain.Count() != kTexels)
+        uint8_t* image = out.Data() + kTexels * 4 * static_cast<size_t>(layer);
+        const GroundImage* photo = photos && photos[layer].Valid() ? &photos[layer] : nullptr;
+        if (!photo)
         {
+            std::memset(image, 128, kTexels * 4);
             continue;
+        }
+        // A photo smaller than its place is read between its texels; a
+        // larger one is averaged a few texels at a time, so it does not
+        // sparkle.
+        const int taps = std::clamp(std::max(photo->width, photo->height) / kSide, 1, 4);
+        const float share = 1.0f / static_cast<float>(taps * taps);
+        double sum[3] = { 0.0, 0.0, 0.0 };
+        for (int y = 0; y < kSide; ++y)
+        {
+            for (int x = 0; x < kSide; ++x)
+            {
+                float c[3] = { 0.0f, 0.0f, 0.0f };
+                for (int ty = 0; ty < taps; ++ty)
+                {
+                    for (int tx = 0; tx < taps; ++tx)
+                    {
+                        const float u = (static_cast<float>(x * taps + tx) + 0.5f) / static_cast<float>(kSide * taps);
+                        const float v = (static_cast<float>(y * taps + ty) + 0.5f) / static_cast<float>(kSide * taps);
+                        const Rgba t = Sample(*photo, u, v);
+                        c[0] += t.r;
+                        c[1] += t.g;
+                        c[2] += t.b;
+                    }
+                }
+                float* to = &rgb[(static_cast<size_t>(y) * kSide + x) * 3];
+                for (int ch = 0; ch < 3; ++ch)
+                {
+                    to[ch] = c[ch] * share;
+                    sum[ch] += to[ch];
+                }
+            }
+        }
+        // Against its own average, halved; a channel the photo has none of
+        // is its average all over.
+        float scale[3];
+        for (int ch = 0; ch < 3; ++ch)
+        {
+            const double average = sum[ch] / static_cast<double>(kTexels);
+            scale[ch] = average > 0.5 ? static_cast<float>(128.0 / average) : 0.0f;
         }
         for (size_t i = 0; i < kTexels; ++i)
         {
-            out[i * 4 + layer] = photos[layer].grain[i];
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                const float v = scale[ch] > 0.0f ? rgb[i * 3 + ch] * scale[ch] : 128.0f;
+                image[i * 4 + ch] = static_cast<uint8_t>(std::clamp(v + 0.5f, 0.0f, 255.0f));
+            }
+            image[i * 4 + 3] = 255;
         }
     }
     return true;
@@ -309,7 +267,7 @@ void SurfaceAt(const uint8_t* surface, int n, float u, float v, float& nx, float
 
 /// Every layer's share at (u, v), between the weights' texels, adding up to
 /// 1 (the first layer's alone where none has any).
-void SharesAt(const GroundMapSpec& spec, float u, float v, float* share)
+void SharesAt(const GroundSpec& spec, float u, float v, float* share)
 {
     const int side = spec.weightSide;
     const int layers = spec.layerCount;
@@ -342,141 +300,9 @@ void SharesAt(const GroundMapSpec& spec, float u, float v, float* share)
     }
 }
 
-bool MapReady(const GroundMapSpec& spec)
-{
-    return spec.surface && spec.surfaceResolution >= 2 && spec.weights && spec.weightSide >= 2 &&
-           spec.layerCount >= 1 && spec.layerCount <= kMaxTerrainLayers && spec.average;
-}
-
 }  // namespace
 
-HeightBlend::HeightBlend(const GroundMapSpec& spec)
-{
-    const float blend = std::clamp(spec.heightBlend, 0.0f, 1.0f);
-    if (blend <= 0.0f || !spec.photos || spec.size <= 0.0f || spec.photoSpan <= 0.0f || spec.layerCount < 2)
-    {
-        return;
-    }
-    // The grain averaged down to about a ground map texel, so the edge it
-    // draws is as fine as the map can hold and no finer: finer would be
-    // noise. Each layer's stretched to the whole range, so every photo has
-    // its say, however flat.
-    const float mapTexel = spec.size / static_cast<float>(kGroundMapSide - 1);
-    const float grainTexel = spec.photoSpan / static_cast<float>(kGroundPhotoSide);
-    int factor = 1;
-    while (factor < 64 && grainTexel * static_cast<float>(factor * 2) <= mapTexel * 1.5f)
-    {
-        factor *= 2;
-    }
-    const int side = kGroundPhotoSide / factor;
-    if (!m_Heights.Allocate(static_cast<size_t>(side) * side * spec.layerCount, Deki::Memory::External))
-    {
-        return;
-    }
-    for (int layer = 0; layer < spec.layerCount; ++layer)
-    {
-        uint8_t* out = m_Heights.Data() + static_cast<size_t>(layer) * side * side;
-        const GroundPhoto& photo = spec.photos[layer];
-        if (photo.grain.Empty())
-        {
-            std::fill(out, out + static_cast<size_t>(side) * side, uint8_t{ 128 });
-            continue;
-        }
-        float lowest = 255.0f, highest = 0.0f;
-        std::vector<float> mean(static_cast<size_t>(side) * side);
-        for (int y = 0; y < side; ++y)
-        {
-            for (int x = 0; x < side; ++x)
-            {
-                float sum = 0.0f;
-                for (int by = 0; by < factor; ++by)
-                {
-                    const uint8_t* row = photo.grain.Data() + static_cast<size_t>(y * factor + by) * kGroundPhotoSide;
-                    for (int bx = 0; bx < factor; ++bx)
-                    {
-                        sum += row[x * factor + bx];
-                    }
-                }
-                const float m = sum / static_cast<float>(factor * factor);
-                mean[static_cast<size_t>(y) * side + x] = m;
-                lowest = std::min(lowest, m);
-                highest = std::max(highest, m);
-            }
-        }
-        const float range = highest - lowest;
-        for (size_t i = 0; i < mean.size(); ++i)
-        {
-            out[i] = range > 0.5f ? Byte((mean[i] - lowest) / range) : uint8_t{ 128 };
-        }
-    }
-    m_Layers = spec.layerCount;
-    m_Side = side;
-    m_Repeats = spec.size / spec.photoSpan;
-    m_Depth = blend;
-}
-
-float HeightBlend::HeightAt(int layer, float u, float v) const
-{
-    // Between the texels, repeating as the photo does on the ground.
-    const float x = u * m_Repeats * static_cast<float>(m_Side) - 0.5f;
-    const float y = v * m_Repeats * static_cast<float>(m_Side) - 0.5f;
-    const float fx = std::floor(x), fy = std::floor(y);
-    const float tx = x - fx, ty = y - fy;
-    const uint8_t* image = m_Heights.Data() + static_cast<size_t>(layer) * m_Side * m_Side;
-    const auto at = [&](int ix, int iy)
-    {
-        ix = ((ix % m_Side) + m_Side) % m_Side;
-        iy = ((iy % m_Side) + m_Side) % m_Side;
-        return static_cast<float>(image[static_cast<size_t>(iy) * m_Side + ix]) / 255.0f;
-    };
-    const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
-    const float top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * tx;
-    const float bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * tx;
-    return top + (bottom - top) * ty;
-}
-
-void HeightBlend::Apply(float u, float v, float* share) const
-{
-    if (!Blends())
-    {
-        return;
-    }
-    // Each layer that lies here stands as high as its share, plus its
-    // photo's own height; the ones within a band of the highest keep a
-    // share, by how far into it they reach. The band narrows as the blend
-    // grows, and a layer alone stays alone.
-    constexpr float kLies = 0.02f;
-    const float lift = 0.7f * m_Depth;
-    const float band = 0.5f - 0.44f * m_Depth;
-    float stands[kMaxTerrainLayers];
-    float highest = -1.0f;
-    int lying = 0;
-    for (int layer = 0; layer < m_Layers; ++layer)
-    {
-        if (share[layer] > kLies)
-        {
-            stands[layer] = share[layer] + lift * (HeightAt(layer, u, v) - 0.5f);
-            highest = std::max(highest, stands[layer]);
-            ++lying;
-        }
-    }
-    if (lying < 2)
-    {
-        return;
-    }
-    float sum = 0.0f;
-    for (int layer = 0; layer < m_Layers; ++layer)
-    {
-        share[layer] = share[layer] > kLies ? std::max(stands[layer] - (highest - band), 0.0f) : 0.0f;
-        sum += share[layer];
-    }
-    for (int layer = 0; layer < m_Layers; ++layer)
-    {
-        share[layer] /= sum;
-    }
-}
-
-// The ground's patches (BuildGroundMap): how far across the widest are, in
+// The ground's patches (PaintTerrainMesh): how far across the widest are, in
 // metres, how much lighter and darker they go, and how much drier and
 // lusher.
 constexpr float kPatchMetres = 85.0f;
@@ -487,34 +313,34 @@ constexpr float kPatchDry = 0.12f;
 constexpr float kBedMetres = 26.0f;
 constexpr float kCragMetres = 2.2f;
 constexpr float kCragTurn = 0.75f;
+// The layer pick's noise: how far across its blobs are, in metres.
+constexpr float kPickMetres = 3.0f;
 
-bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
+bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
 {
-    if (!MapReady(spec))
+    if (!spec.surface || spec.surfaceResolution < 2)
     {
         return false;
     }
-    if (!out.Allocate(static_cast<size_t>(kGroundMapWidth) * kGroundMapHeight * 4, Deki::Memory::External))
+    if (!out.Allocate(static_cast<size_t>(kShapeMapSide) * kShapeMapSide * 4, Deki::Memory::External))
     {
-        DEKI_LOG_ERROR("deki-terrain: no room for the ground's %d x %d map", kGroundMapWidth, kGroundMapHeight);
+        DEKI_LOG_ERROR("deki-terrain: no room for the ground's %d x %d shape map", kShapeMapSide, kShapeMapSide);
         return false;
     }
-    const float last = static_cast<float>(kGroundMapSide - 1);
+    const float last = static_cast<float>(kShapeMapSide - 1);
     uint8_t* map = out.Data();
-    float share[kMaxTerrainLayers] = {};
-    const HeightBlend blend(spec);
     // Steep ground's relief, a texel of the map each: ledges that follow
     // the ground's height, as rock lies in beds, bent and broken by noise,
     // and lumps between them. 0 on ground a walker would call level. How
     // high the rock stands there, in metres, above the mesh's smooth face.
     Deki::Buffer<float> relief;
     const bool craggy = spec.heights && spec.size > 0.0f && spec.crags > 0.0f &&
-                        relief.Allocate(static_cast<size_t>(kGroundMapSide) * kGroundMapSide, Deki::Memory::External);
+                        relief.Allocate(static_cast<size_t>(kShapeMapSide) * kShapeMapSide, Deki::Memory::External);
     const float metresATexel = spec.size / last;
-    for (int y = 0; craggy && y < kGroundMapSide; ++y)
+    for (int y = 0; craggy && y < kShapeMapSide; ++y)
     {
         const float v = static_cast<float>(y) / last;
-        for (int x = 0; x < kGroundMapSide; ++x)
+        for (int x = 0; x < kShapeMapSide; ++x)
         {
             const float u = static_cast<float>(x) / last;
             float nx = 0.0f, nz = 0.0f, shade = 1.0f;
@@ -550,18 +376,43 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
                                    Noise(mx / 4.5f + 3.7f, mz / 4.5f + 41.9f) * 0.35f;
                 stands = steep * kCragMetres * spec.crags * (ledge * 0.35f + lump * 0.65f);
             }
-            relief[static_cast<size_t>(y) * kGroundMapSide + x] = stands;
+            relief[static_cast<size_t>(y) * kShapeMapSide + x] = stands;
         }
     }
+    // The layer pick (alpha): smooth noise over the ground, every value from
+    // 0 to 1 as common as any other, so a layer with 30% of the ground at a
+    // place takes 30% of it, in blobs, with a wavy edge.
+    constexpr size_t kTexels = static_cast<size_t>(kShapeMapSide) * kShapeMapSide;
+    Deki::Buffer<float> noise;
+    Deki::Buffer<uint32_t> order;
+    if (!noise.Allocate(kTexels, Deki::Memory::External) || !order.Allocate(kTexels, Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room for the ground's %d x %d shape map", kShapeMapSide, kShapeMapSide);
+        return false;
+    }
+    const float pickStep = (spec.size > 0.0f ? spec.size / last : 1.0f) / kPickMetres;
+    for (size_t i = 0; i < kTexels; ++i)
+    {
+        const float x = static_cast<float>(i % kShapeMapSide) * pickStep;
+        const float y = static_cast<float>(i / kShapeMapSide) * pickStep;
+        noise[i] = Noise(x + 31.7f, y + 57.3f);
+        order[i] = static_cast<uint32_t>(i);
+    }
+    std::sort(order.Data(), order.Data() + kTexels, [&](uint32_t a, uint32_t b) { return noise[a] < noise[b]; });
+    for (size_t rank = 0; rank < kTexels; ++rank)
+    {
+        map[static_cast<size_t>(order[rank]) * 4 + 3] = Byte((static_cast<float>(rank) + 0.5f) / kTexels);
+    }
+
     const auto stands = [&](int x, int y)
     {
-        return relief[static_cast<size_t>(std::clamp(y, 0, kGroundMapSide - 1)) * kGroundMapSide +
-                      std::clamp(x, 0, kGroundMapSide - 1)];
+        return relief[static_cast<size_t>(std::clamp(y, 0, kShapeMapSide - 1)) * kShapeMapSide +
+                      std::clamp(x, 0, kShapeMapSide - 1)];
     };
-    for (int y = 0; y < kGroundMapSide; ++y)
+    for (int y = 0; y < kShapeMapSide; ++y)
     {
         const float v = static_cast<float>(y) / last;
-        for (int x = 0; x < kGroundMapSide; ++x)
+        for (int x = 0; x < kShapeMapSide; ++x)
         {
             const float u = static_cast<float>(x) / last;
             float nx = 0.0f, nz = 0.0f, shade = 1.0f;
@@ -579,13 +430,56 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
                 const float round = (stands(x + 2, y) + stands(x - 2, y) + stands(x, y + 2) + stands(x, y - 2)) * 0.25f;
                 hollow = std::clamp(1.0f + (here - round) / kCragMetres * 0.9f, 0.6f, 1.25f);
             }
+            uint8_t* texel = map + (static_cast<size_t>(y) * kShapeMapSide + x) * 4;
+            texel[0] = Byte(nx * 0.5f + 0.5f);
+            texel[1] = Byte(nz * 0.5f + 0.5f);
+            texel[2] = Byte(hollow / kGroundShadeRange);
+        }
+    }
+    return true;
+}
+
+bool PaintTerrainMesh(const GroundSpec& spec, TerrainMesh& mesh, Deki::Buffer<TerrainCorner>* corners)
+{
+    const int n = mesh.resolution;
+    if (!spec.weights || spec.weightSide < 2 || spec.layerCount < 1 || spec.layerCount > kMaxTerrainLayers || n < 2 ||
+        mesh.vertices.Count() < static_cast<size_t>(n) * n || mesh.surface.Count() < static_cast<size_t>(n) * n * 4)
+    {
+        return false;
+    }
+    if (corners && !corners->Allocate(static_cast<size_t>(n) * n, Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room for the ground's %d x %d corners' paint", n, n);
+        return false;
+    }
+    const float last = static_cast<float>(n - 1);
+    float share[kMaxTerrainLayers] = {};
+    for (int z = 0; z < n; ++z)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            const size_t i = static_cast<size_t>(z) * n + x;
+            const float u = static_cast<float>(x) / last;
+            const float v = static_cast<float>(z) / last;
             SharesAt(spec, u, v, share);
-            blend.Apply(u, v, share);
+            TerrainCorner corner;
+            // A byte a layer, adding up to 255: what rounding leaves over or
+            // short goes to the strongest.
+            int strongest = 0;
+            int given = 0;
+            for (int layer = 0; layer < spec.layerCount; ++layer)
+            {
+                corner.layers[layer] = Byte(share[layer]);
+                given += corner.layers[layer];
+                strongest = share[layer] > share[strongest] ? layer : strongest;
+            }
+            corner.layers[strongest] =
+                static_cast<uint8_t>(std::clamp(static_cast<int>(corner.layers[strongest]) + 255 - given, 0, 255));
+
             // No field is one colour from end to end: lighter and darker in
             // patches tens of metres across, and here drier and yellower,
-            // there lusher and bluer, in wider ones. In the map, so drawing
-            // it costs nothing. It takes the ground's size, to lay the
-            // patches out in metres.
+            // there lusher and bluer, in wider ones. It takes the ground's
+            // size, to lay the patches out in metres.
             float tint[3] = { 1.0f, 1.0f, 1.0f };
             if (spec.size > 0.0f && spec.patches > 0.0f)
             {
@@ -602,57 +496,29 @@ bool BuildGroundMap(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
                 tint[1] = light * (1.0f + dry * 0.3f);
                 tint[2] = light * (1.0f - dry * 1.4f);
             }
-            uint8_t* colour = map + (static_cast<size_t>(y) * kGroundMapWidth + x) * 4;
-            for (int ch = 0; ch < 3; ++ch)
-            {
-                float albedo = 0.0f;
-                for (int layer = 0; layer < spec.layerCount; ++layer)
-                {
-                    albedo += share[layer] * spec.average[layer][ch];
-                }
-                colour[ch] = Byte(albedo * tint[ch] * shade * hollow / kGroundShadeRange);
-            }
-            const auto base = [&](int layer) { return layer < spec.layerCount ? Byte(share[layer]) : uint8_t{ 0 }; };
-            colour[3] = base(1);
-            uint8_t* lies = colour + kGroundMapSide * 4;
-            lies[0] = Byte(nx * 0.5f + 0.5f);
-            lies[1] = Byte(nz * 0.5f + 0.5f);
-            lies[2] = base(2);
-            lies[3] = base(3);
-        }
-    }
-    return true;
-}
-
-void ColourTerrainMesh(const GroundMapSpec& spec, TerrainMesh& mesh)
-{
-    if (!MapReady(spec) || mesh.resolution < 2)
-    {
-        return;
-    }
-    const int n = mesh.resolution;
-    const float last = static_cast<float>(n - 1);
-    float share[kMaxTerrainLayers] = {};
-    for (int z = 0; z < n; ++z)
-    {
-        for (int x = 0; x < n; ++x)
-        {
-            const size_t i = static_cast<size_t>(z) * n + x;
             const float shade = static_cast<float>(mesh.surface[i * 4 + 2]) / 255.0f * kGroundShadeRange;
-            SharesAt(spec, static_cast<float>(x) / last, static_cast<float>(z) / last, share);
             uint32_t channel[3];
             for (int ch = 0; ch < 3; ++ch)
             {
                 float albedo = 0.0f;
                 for (int layer = 0; layer < spec.layerCount; ++layer)
                 {
-                    albedo += share[layer] * spec.average[layer][ch];
+                    albedo += share[layer] * (spec.colours ? spec.colours[layer][ch] : 0.5f);
                 }
-                channel[ch] = Byte(albedo * shade);
+                channel[ch] = Byte(albedo * tint[ch] * shade);
             }
-            mesh.vertices[i].color = 0xFF000000u | (channel[2] << 16) | (channel[1] << 8) | channel[0];
+            corner.colour = 0xFF000000u | (channel[2] << 16) | (channel[1] << 8) | channel[0];
+
+            Deki3D::VertexPNTCD& vertex = mesh.vertices[i];
+            vertex.color = corner.colour;
+            std::memcpy(vertex.data, corner.layers, sizeof(vertex.data));
+            if (corners)
+            {
+                (*corners)[i] = corner;
+            }
         }
     }
+    return true;
 }
 
 bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float height, const TerrainMesh& mesh,
@@ -720,113 +586,6 @@ bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float 
             {
                 texel[layer] = Byte(share[layer]);
             }
-        }
-    }
-    return true;
-}
-
-bool BuildLayerIndex(const GroundMapSpec& spec, Deki::Buffer<uint8_t>& out)
-{
-    const int side = spec.weightSide;
-    const int layers = spec.layerCount;
-    if (!spec.weights || side < 2 || layers < 1 || layers > kMaxTerrainLayers)
-    {
-        return false;
-    }
-    const size_t texels = static_cast<size_t>(side) * side;
-    if (!out.Allocate(texels * 4, Deki::Memory::External))
-    {
-        DEKI_LOG_ERROR("deki-terrain: no room for the layers' index, %d x %d", side, side);
-        return false;
-    }
-    // Weight texel i lies at i / (side - 1) of the ground; index texel i is
-    // read from i / side to (i + 1) / side.
-    const auto nearest = [side](size_t i)
-    {
-        const float at = (static_cast<float>(i) + 0.5f) * static_cast<float>(side - 1) / static_cast<float>(side);
-        return std::min(static_cast<size_t>(side - 1), static_cast<size_t>(at + 0.5f));
-    };
-    const HeightBlend blend(spec);
-    float share[kMaxTerrainLayers] = {};
-    for (size_t t = 0; t < texels; ++t)
-    {
-        const size_t from = nearest(t / side) * side + nearest(t % side);
-        const uint8_t* stored = spec.weights + from * layers;
-        // As the ground map mixes them: by height, where it does.
-        float w[kMaxTerrainLayers];
-        for (int l = 0; l < layers; ++l)
-        {
-            w[l] = stored[l];
-        }
-        if (blend.Blends())
-        {
-            float sum = 0.0f;
-            for (int l = 0; l < layers; ++l)
-            {
-                sum += w[l];
-            }
-            if (sum > 0.0f)
-            {
-                for (int l = 0; l < layers; ++l)
-                {
-                    share[l] = w[l] / sum;
-                }
-                blend.Apply((static_cast<float>(t % side) + 0.5f) / static_cast<float>(side),
-                            (static_cast<float>(t / side) + 0.5f) / static_cast<float>(side), share);
-                for (int l = 0; l < layers; ++l)
-                {
-                    w[l] = share[l] * 255.0f;
-                }
-            }
-        }
-        int first = 0, second = -1;
-        for (int l = 1; l < layers; ++l)
-        {
-            if (w[l] > w[first])
-            {
-                second = first;
-                first = l;
-            }
-            else if (second < 0 || w[l] > w[second])
-            {
-                second = l;
-            }
-        }
-        const float a = w[first];
-        const float b = second >= 0 ? w[second] : 0.0f;
-        uint8_t* texel = out.Data() + t * 4;
-        texel[0] = static_cast<uint8_t>(first);
-        texel[1] = static_cast<uint8_t>(b > 0.0f ? second : first);
-        texel[2] = a + b > 0.0f ? Byte(b / (a + b)) : 0;
-        // The one layer a shader that reads a single grain takes here: the
-        // strongest or the next, each as often as its share, by an ordered
-        // dither across the texels (a 4 x 4 Bayer pattern).
-        static constexpr uint8_t kBayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-        const float share = a + b > 0.0f ? b / (a + b) : 0.0f;
-        const float threshold = (static_cast<float>(kBayer[(t / side % 4) * 4 + t % side % 4]) + 0.5f) / 16.0f;
-        texel[3] = static_cast<uint8_t>(share > threshold && b > 0.0f ? second : first);
-    }
-    return true;
-}
-
-bool BuildGrainArray(const GroundPhoto* photos, int count, Deki::Buffer<uint8_t>& out)
-{
-    constexpr size_t kTexels = static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide;
-    if (count < 1 || count > kMaxTerrainLayers || !out.Allocate(kTexels * count, Deki::Memory::External))
-    {
-        DEKI_LOG_ERROR("deki-terrain: no room for the layers' grain, %d images", count);
-        return false;
-    }
-    for (int layer = 0; layer < count; ++layer)
-    {
-        uint8_t* image = out.Data() + kTexels * layer;
-        if (photos && photos[layer].grain.Count() == kTexels)
-        {
-            std::memcpy(image, photos[layer].grain.Data(), kTexels);
-        }
-        else
-        {
-            std::memset(image, 128, kTexels);
         }
     }
     return true;

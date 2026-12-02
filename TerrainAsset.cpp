@@ -1,7 +1,6 @@
 #include "TerrainAsset.h"
 
 #include "deki-3d/Mesh3DBackend.h"  // NextRevision
-#include "deki-rendering/Etc2.h"
 
 #include <deki/LogSystem.h>
 #include <deki/providers/FileSystem.h>
@@ -18,7 +17,9 @@ namespace DekiTerrain
 namespace
 {
 
-static_assert(std::is_trivially_copyable_v<Deki3D::VertexPNTC>, "vertices are stored as they are in memory");
+static_assert(std::is_trivially_copyable_v<Deki3D::VertexPNTCD>, "vertices are stored as they are in memory");
+static_assert(std::is_trivially_copyable_v<TerrainCorner> && sizeof(TerrainCorner) == 4 + kMaxTerrainLayers,
+              "corners are stored as they are in memory");
 static_assert(std::is_trivially_copyable_v<TerrainChunk>, "pieces are stored as they are in memory");
 
 constexpr size_t Aligned(size_t bytes)
@@ -90,21 +91,6 @@ private:
 
 }  // namespace
 
-bool TerrainAsset::CopyImage(const Image& from, Image& to)
-{
-    to.header = from.header;
-    if (from.pixels.Count() == 0)
-    {
-        return true;
-    }
-    if (!to.pixels.Allocate(from.pixels.Count(), Deki::Memory::External))
-    {
-        return false;
-    }
-    std::memcpy(to.pixels.Data(), from.pixels.Data(), from.pixels.Count());
-    return true;
-}
-
 bool TerrainAsset::Fail(const char* why)
 {
     DEKI_LOG_WARNING("TerrainAsset: %s", why);
@@ -116,11 +102,10 @@ void TerrainAsset::Clear()
 {
     m_Mesh = TerrainMesh{};
     m_Heights = TerrainHeights{};
-    m_Map = Image{};
-    m_Grain = Image{};
+    m_Corners = Deki::Buffer<TerrainCorner>{};
+    m_Shape = Image{};
     m_Holes = Image{};
-    m_Index = Image{};
-    m_GrainArray = Image{};
+    m_Layers = Image{};
     m_Masks = Deki::Buffer<uint8_t>{};
     m_MaskCount = 0;
     m_MaskSide = 0;
@@ -146,8 +131,7 @@ void TerrainAsset::MakeTextures()
         texture.mipLevels = std::max<uint8_t>(image.header.levels, 1);
         texture.revision = Deki3D::NextRevision();
     };
-    make(m_Map, m_MapTexture);
-    make(m_Grain, m_GrainTexture);
+    make(m_Shape, m_ShapeTexture);
     make(m_Holes, m_HolesTexture);
     // Its edge read between texels, without mipmaps: the alpha test cuts
     // where it crosses half way.
@@ -155,26 +139,20 @@ void TerrainAsset::MakeTextures()
     {
         m_HolesTexture.filter = Deki::TextureFilter::Bilinear;
     }
-    // Numbers, read texel by texel.
-    make(m_Index, m_IndexTexture);
-    if (m_IndexTexture.Valid())
+    // The layer textures: images `width` a side, one below the other.
+    make(m_Layers, m_LayersTexture);
+    if (m_LayersTexture.Valid())
     {
-        m_IndexTexture.filter = Deki::TextureFilter::Point;
+        const int32_t side = m_Layers.header.width;
+        m_LayersTexture.layers = static_cast<uint16_t>(m_Layers.header.height / side);
+        m_LayersTexture.height = static_cast<uint16_t>(side);
+        m_LayersTexture.heightShift = ShiftOf(side);
     }
-    // A layer an image, kGroundPhotoSide a side, as many as the layers.
-    make(m_GrainArray, m_GrainArrayTexture);
-    if (m_GrainArrayTexture.Valid() && m_LayerCount > 0)
-    {
-        m_GrainArrayTexture.height = static_cast<uint16_t>(kGroundPhotoSide);
-        m_GrainArrayTexture.heightShift = ShiftOf(kGroundPhotoSide);
-        m_GrainArrayTexture.layers = static_cast<uint16_t>(m_LayerCount);
-    }
-    m_Block[0] = m_Block[1] = static_cast<size_t>(-1);
     m_Revision = Deki3D::NextRevision();
 }
 
 void TerrainAsset::Adopt(TerrainMesh&& mesh, TerrainHeights&& heights, float height, int32_t layerCount,
-                         Deki::Buffer<uint8_t>&& map, Deki::Buffer<uint8_t>&& grain)
+                         Deki::Buffer<TerrainCorner>&& corners, Deki::Buffer<uint8_t>&& shape)
 {
     m_Mesh = std::move(mesh);
     m_Heights = std::move(heights);
@@ -182,27 +160,24 @@ void TerrainAsset::Adopt(TerrainMesh&& mesh, TerrainHeights&& heights, float hei
     m_LayerCount = std::clamp(layerCount, 1, kMaxTerrainLayers);
     // A terrain baked again starts without what the last one added.
     m_Holes = Image{};
-    m_Index = Image{};
-    m_GrainArray = Image{};
+    m_Layers = Image{};
     m_Masks = Deki::Buffer<uint8_t>{};
     m_MaskCount = 0;
     m_MaskSide = 0;
 
-    m_Map = Image{};
-    m_Map.header.width = kGroundMapWidth;
-    m_Map.header.height = kGroundMapHeight;
-    m_Map.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888);
-    m_Map.header.bytes = static_cast<uint32_t>(map.Count());
-    m_Map.pixels = std::move(map);
-
-    m_Grain = Image{};
-    if (grain.Count() == static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide * 4)
+    m_Corners = Deki::Buffer<TerrainCorner>{};
+    if (corners.Count() == static_cast<size_t>(m_Heights.resolution) * m_Heights.resolution)
     {
-        m_Grain.header.width = kGroundPhotoSide;
-        m_Grain.header.height = kGroundPhotoSide;
-        m_Grain.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888);
-        m_Grain.header.bytes = static_cast<uint32_t>(grain.Count());
-        m_Grain.pixels = std::move(grain);
+        m_Corners = std::move(corners);
+    }
+    m_Shape = Image{};
+    if (shape.Count() == static_cast<size_t>(kShapeMapSide) * kShapeMapSide * 4)
+    {
+        m_Shape.header.width = kShapeMapSide;
+        m_Shape.header.height = kShapeMapSide;
+        m_Shape.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888);
+        m_Shape.header.bytes = static_cast<uint32_t>(shape.Count());
+        m_Shape.pixels = std::move(shape);
     }
     MakeTextures();
 }
@@ -221,24 +196,17 @@ void TerrainAsset::AdoptHoles(Deki::Buffer<uint8_t>&& coverage, int32_t side)
     MakeTextures();
 }
 
-void TerrainAsset::AdoptLayers(Deki::Buffer<uint8_t>&& index, int32_t side, Deki::Buffer<uint8_t>&& grainArray)
+void TerrainAsset::AdoptLayerTextures(Deki::Buffer<uint8_t>&& pixels, int32_t count)
 {
-    m_Index = Image{};
-    m_GrainArray = Image{};
-    const size_t array = static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide * m_LayerCount;
-    if (side > 0 && index.Count() == static_cast<size_t>(side) * side * 4 && grainArray.Count() == array)
+    m_Layers = Image{};
+    constexpr size_t kImage = static_cast<size_t>(kLayerTextureSide) * kLayerTextureSide * 4;
+    if (count >= 1 && count <= kMaxTerrainLayers && pixels.Count() == kImage * static_cast<size_t>(count))
     {
-        m_Index.header.width = side;
-        m_Index.header.height = side;
-        m_Index.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888);
-        m_Index.header.bytes = static_cast<uint32_t>(index.Count());
-        m_Index.pixels = std::move(index);
-        // Stored as one tall image, its layers one below the other.
-        m_GrainArray.header.width = kGroundPhotoSide;
-        m_GrainArray.header.height = kGroundPhotoSide * m_LayerCount;
-        m_GrainArray.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::ALPHA8);
-        m_GrainArray.header.bytes = static_cast<uint32_t>(grainArray.Count());
-        m_GrainArray.pixels = std::move(grainArray);
+        m_Layers.header.width = kLayerTextureSide;
+        m_Layers.header.height = kLayerTextureSide * count;
+        m_Layers.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888);
+        m_Layers.header.bytes = static_cast<uint32_t>(pixels.Count());
+        m_Layers.pixels = std::move(pixels);
     }
     MakeTextures();
 }
@@ -263,39 +231,25 @@ void TerrainAsset::AdoptMasks(const char* const* names, int32_t count, Deki::Buf
     m_Revision = Deki3D::NextRevision();
 }
 
-bool TerrainAsset::MapTexel(int32_t x, int32_t y, uint8_t rgba[4]) const
+bool TerrainAsset::CornersAt(float x, float z, const TerrainCorner* around[4], float& fx, float& fz) const
 {
-    const TerrainImageHeader& h = m_Map.header;
-    if (m_Map.pixels.Count() == 0 || x < 0 || y < 0 || x >= h.width || y >= h.height)
+    const int32_t n = m_Heights.resolution;
+    if (n < 2 || m_Heights.size <= 0.0f || m_Corners.Count() != static_cast<size_t>(n) * n)
     {
         return false;
     }
-    const auto format = static_cast<Deki3D::TexelFormat>(h.format);
-    if (format == Deki3D::TexelFormat::RGBA8888)
-    {
-        std::memcpy(rgba, m_Map.pixels.Data() + (static_cast<size_t>(y) * h.width + x) * 4, 4);
-        return true;
-    }
-    if (!Deki3D::IsCompressed(format))
-    {
-        return false;
-    }
-    // Its finest level comes first, in blocks of four texels a side.
-    const bool alpha = format == Deki3D::TexelFormat::ETC2_RGBA8;
-    const size_t bytes = alpha ? 16 : 8;
-    const size_t block = static_cast<size_t>(y / 4) * ((h.width + 3) / 4) + x / 4;
-    if ((block + 1) * bytes > m_Map.pixels.Count())
-    {
-        return false;
-    }
-    const int half = x >= h.width / 2 ? 1 : 0;
-    if (m_Block[half] != block)
-    {
-        DekiRendering::DecodeEtc2Block(alpha ? DekiRendering::Etc2Format::RGBA8 : DekiRendering::Etc2Format::RGB8,
-                                       m_Map.pixels.Data() + block * bytes, m_BlockTexels[half]);
-        m_Block[half] = block;
-    }
-    std::memcpy(rgba, m_BlockTexels[half] + ((y & 3) * 4 + (x & 3)) * 4, 4);
+    const float last = static_cast<float>(n - 1);
+    const float gx = std::clamp((x / m_Heights.size + 0.5f) * last, 0.0f, last);
+    const float gz = std::clamp((z / m_Heights.size + 0.5f) * last, 0.0f, last);
+    const int32_t x0 = std::min(static_cast<int32_t>(gx), n - 2);
+    const int32_t z0 = std::min(static_cast<int32_t>(gz), n - 2);
+    fx = gx - static_cast<float>(x0);
+    fz = gz - static_cast<float>(z0);
+    const TerrainCorner* at = m_Corners.Data() + static_cast<size_t>(z0) * n + x0;
+    around[0] = at;
+    around[1] = at + 1;
+    around[2] = at + n;
+    around[3] = at + n + 1;
     return true;
 }
 
@@ -313,31 +267,21 @@ Deki::Vector3 TerrainAsset::NormalAt(float x, float z) const
     return normal;
 }
 
-namespace
-{
-
-/// The texel of a side of `side` nearest `at` of it (0 to 1), a texel i at
-/// i / (side - 1).
-int32_t TexelAt(float at, int32_t side)
-{
-    return std::clamp(static_cast<int32_t>(std::lround(at * static_cast<float>(side - 1))), 0, side - 1);
-}
-
-}  // namespace
-
 bool TerrainAsset::ColourAt(float x, float z, float rgb[3]) const
 {
     rgb[0] = rgb[1] = rgb[2] = 0.5f;
-    const int32_t side = m_Map.header.height;
-    uint8_t texel[4];
-    if (m_Heights.size <= 0.0f || side < 2 ||
-        !MapTexel(TexelAt(x / m_Heights.size + 0.5f, side), TexelAt(z / m_Heights.size + 0.5f, side), texel))
+    const TerrainCorner* around[4];
+    float fx = 0.0f, fz = 0.0f;
+    if (!CornersAt(x, z, around, fx, fz))
     {
         return false;
     }
     for (int ch = 0; ch < 3; ++ch)
     {
-        rgb[ch] = std::min(static_cast<float>(texel[ch]) * kGroundShadeRange / 255.0f, 1.0f);
+        const auto at = [&](int corner) { return static_cast<float>((around[corner]->colour >> (ch * 8)) & 0xFFu); };
+        const float top = at(0) + (at(1) - at(0)) * fx;
+        const float bottom = at(2) + (at(3) - at(2)) * fx;
+        rgb[ch] = (top + (bottom - top) * fz) / 255.0f;
     }
     return true;
 }
@@ -353,58 +297,21 @@ void TerrainAsset::LayersAt(float x, float z, float* shares, int32_t count) cons
         shares[i] = 0.0f;
     }
     shares[0] = 1.0f;
-    if (m_Heights.size <= 0.0f)
+    const TerrainCorner* around[4];
+    float fx = 0.0f, fz = 0.0f;
+    if (!CornersAt(x, z, around, fx, fz))
     {
         return;
     }
-    const float u = x / m_Heights.size + 0.5f;
-    const float v = z / m_Heights.size + 0.5f;
-    const auto give = [&](int32_t layer, float share)
+    shares[0] = 0.0f;
+    for (int32_t layer = 0; layer < m_LayerCount; ++layer)
     {
-        if (layer > 0 && layer < count && layer < m_LayerCount)
-        {
-            shares[layer] += share;
-            shares[0] -= share;
-        }
-    };
-    // Past four layers, each texel's two strongest: texel i from i / side.
-    const int32_t indexSide = m_Index.header.width;
-    if (indexSide > 0 && m_Index.pixels.Count() == static_cast<size_t>(indexSide) * indexSide * 4)
-    {
-        const int32_t tx = std::clamp(static_cast<int32_t>(u * static_cast<float>(indexSide)), 0, indexSide - 1);
-        const int32_t tz = std::clamp(static_cast<int32_t>(v * static_cast<float>(indexSide)), 0, indexSide - 1);
-        const uint8_t* texel = m_Index.pixels.Data() + (static_cast<size_t>(tz) * indexSide + tx) * 4;
-        const float next = static_cast<float>(texel[2]) / 255.0f;
-        shares[0] = 0.0f;
-        const auto lay = [&](int32_t layer, float share)
-        { shares[layer < count && layer < m_LayerCount ? layer : 0] += share; };
-        lay(texel[0], 1.0f - next);
-        lay(texel[1], next);
-        return;
+        const auto at = [&](int corner) { return static_cast<float>(around[corner]->layers[layer]); };
+        const float top = at(0) + (at(1) - at(0)) * fx;
+        const float bottom = at(2) + (at(3) - at(2)) * fx;
+        // One the caller does not count is counted as the first.
+        shares[layer < count ? layer : 0] += (top + (bottom - top) * fz) / 255.0f;
     }
-    // The base layers' shares, in the map's spare channels.
-    const int32_t side = m_Map.header.height;
-    uint8_t left[4];
-    uint8_t right[4];
-    if (side < 2 || m_Map.header.width != side * 2)
-    {
-        return;
-    }
-    const int32_t tx = TexelAt(u, side);
-    const int32_t tz = TexelAt(v, side);
-    if (!MapTexel(tx, tz, left) || !MapTexel(tx + side, tz, right))
-    {
-        return;
-    }
-    float base[3] = { static_cast<float>(left[3]), static_cast<float>(right[2]), static_cast<float>(right[3]) };
-    // A compressed map strays a little: no more than the whole.
-    const float sum = base[0] + base[1] + base[2];
-    const float scale = sum > 255.0f ? 1.0f / sum : 1.0f / 255.0f;
-    for (int i = 0; i < 3; ++i)
-    {
-        give(i + 1, base[i] * scale);
-    }
-    shares[0] = std::max(shares[0], 0.0f);
 }
 
 const char* TerrainAsset::MaskName(int32_t mask) const
@@ -452,11 +359,8 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
         return false;
     }
     // The images in the target's format.
-    Image map;
-    Image grain;
+    Image shape;
     Image holes;
-    Image index;
-    Image grainArray;
     const auto convert = [&](const Image& from, Image& to)
     {
         to.header = from.header;
@@ -481,13 +385,12 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
         std::memcpy(to.pixels.Data(), from.pixels.Data(), from.pixels.Count());
         return true;
     };
-    // The index and the array as they are: numbers, and an array the GPU
-    // reads uncompressed.
-    if (!convert(m_Map, map) || !convert(m_Grain, grain) || !convert(m_Holes, holes) || !CopyImage(m_Index, index) ||
-        !CopyImage(m_GrainArray, grainArray))
+    if (!convert(m_Shape, shape) || !convert(m_Holes, holes))
     {
         return false;
     }
+    // The layer textures as they are: a GPU reads an array uncompressed.
+    const Image& layers = m_Layers;
 
     TerrainAssetHeader header;
     header.resolution = m_Mesh.resolution;
@@ -506,11 +409,9 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     header.vertexCount = m_Mesh.VertexCount();
     header.indexCount = m_Mesh.IndexCount();
     header.chunkCount = m_Mesh.ChunkCount();
-    header.map = map.header;
-    header.grain = grain.header;
+    header.shape = shape.header;
     header.holes = holes.header;
-    header.index = index.header;
-    header.grainArray = grainArray.header;
+    header.layers = layers.header;
     header.maskCount = m_MaskCount;
     header.maskSide = m_MaskSide;
     const size_t maskNames = static_cast<size_t>(m_MaskCount) * kMaskNameChars;
@@ -530,16 +431,32 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
 
     Writer writer(out);
     writer.Count(sizeof(header));
-    writer.Count(m_Mesh.vertices.Count() * sizeof(Deki3D::VertexPNTC));
+    // A terrain baked without its corners' paint stores them all of the
+    // first layer.
+    Deki::Buffer<TerrainCorner> paint;
+    const TerrainCorner* painted = m_Corners.Data();
+    if (m_Corners.Count() != corners)
+    {
+        if (!paint.Allocate(corners, Deki::Memory::External))
+        {
+            return false;
+        }
+        for (size_t i = 0; i < corners; ++i)
+        {
+            paint[i] = TerrainCorner{};
+            paint[i].layers[0] = 255;
+        }
+        painted = paint.Data();
+    }
+    writer.Count(m_Mesh.vertices.Count() * sizeof(Deki3D::VertexPNTCD));
     writer.Count(m_Mesh.indices.Count() * sizeof(uint32_t));
     writer.Count(m_Mesh.chunks.Count() * sizeof(TerrainChunk));
     writer.Count(m_Mesh.surface.Count());
     writer.Count(corners * sizeof(uint16_t));
-    writer.Count(map.pixels.Count());
-    writer.Count(grain.pixels.Count());
+    writer.Count(corners * sizeof(TerrainCorner));
+    writer.Count(shape.pixels.Count());
     writer.Count(holes.pixels.Count());
-    writer.Count(index.pixels.Count());
-    writer.Count(grainArray.pixels.Count());
+    writer.Count(layers.pixels.Count());
     if (m_MaskCount > 0)
     {
         writer.Count(maskNames);
@@ -550,16 +467,15 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
         return false;
     }
     writer.Write(&header, sizeof(header));
-    writer.Write(m_Mesh.vertices.Data(), m_Mesh.vertices.Count() * sizeof(Deki3D::VertexPNTC));
+    writer.Write(m_Mesh.vertices.Data(), m_Mesh.vertices.Count() * sizeof(Deki3D::VertexPNTCD));
     writer.Write(m_Mesh.indices.Data(), m_Mesh.indices.Count() * sizeof(uint32_t));
     writer.Write(m_Mesh.chunks.Data(), m_Mesh.chunks.Count() * sizeof(TerrainChunk));
     writer.Write(m_Mesh.surface.Data(), m_Mesh.surface.Count());
     writer.Write(samples.Data(), corners * sizeof(uint16_t));
-    writer.Write(map.pixels.Data(), map.pixels.Count());
-    writer.Write(grain.pixels.Data(), grain.pixels.Count());
+    writer.Write(painted, corners * sizeof(TerrainCorner));
+    writer.Write(shape.pixels.Data(), shape.pixels.Count());
     writer.Write(holes.pixels.Data(), holes.pixels.Count());
-    writer.Write(index.pixels.Data(), index.pixels.Count());
-    writer.Write(grainArray.pixels.Data(), grainArray.pixels.Count());
+    writer.Write(layers.pixels.Data(), layers.pixels.Count());
     if (m_MaskCount > 0)
     {
         writer.Write(m_MaskNames, maskNames);
@@ -595,15 +511,17 @@ bool TerrainAsset::LoadFromMemory(const uint8_t* data, size_t size)
     Deki::Buffer<uint16_t> samples;
     if (!m_Mesh.vertices.Allocate(header.vertexCount, memory) || !m_Mesh.indices.Allocate(header.indexCount, memory) ||
         !m_Mesh.chunks.Allocate(header.chunkCount, memory) || !m_Mesh.surface.Allocate(corners * 4, memory) ||
-        !samples.Allocate(corners, memory) || !m_Heights.heights.Allocate(corners, memory))
+        !samples.Allocate(corners, memory) || !m_Heights.heights.Allocate(corners, memory) ||
+        !m_Corners.Allocate(corners, memory))
     {
         return Fail("no room for a baked terrain");
     }
-    bool ok = reader.Read(m_Mesh.vertices.Data(), m_Mesh.vertices.Count() * sizeof(Deki3D::VertexPNTC)) &&
+    bool ok = reader.Read(m_Mesh.vertices.Data(), m_Mesh.vertices.Count() * sizeof(Deki3D::VertexPNTCD)) &&
               reader.Read(m_Mesh.indices.Data(), m_Mesh.indices.Count() * sizeof(uint32_t)) &&
               reader.Read(m_Mesh.chunks.Data(), m_Mesh.chunks.Count() * sizeof(TerrainChunk)) &&
               reader.Read(m_Mesh.surface.Data(), m_Mesh.surface.Count()) &&
-              reader.Read(samples.Data(), corners * sizeof(uint16_t));
+              reader.Read(samples.Data(), corners * sizeof(uint16_t)) &&
+              reader.Read(m_Corners.Data(), corners * sizeof(TerrainCorner));
     const auto image = [&](const TerrainImageHeader& h, Image& out)
     {
         out.header = h;
@@ -613,8 +531,17 @@ bool TerrainAsset::LoadFromMemory(const uint8_t* data, size_t size)
         }
         return out.pixels.Allocate(h.bytes, memory) && reader.Read(out.pixels.Data(), h.bytes);
     };
-    ok = ok && image(header.map, m_Map) && image(header.grain, m_Grain) && image(header.holes, m_Holes) &&
-         image(header.index, m_Index) && image(header.grainArray, m_GrainArray);
+    // The layer textures, when there are any, are square images of an
+    // array, a layer each.
+    const TerrainImageHeader& layers = header.layers;
+    if (layers.bytes != 0 &&
+        (layers.width <= 0 || layers.width > 4096 || layers.height != layers.width * header.layerCount ||
+         layers.format != static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888) ||
+         layers.bytes != static_cast<uint32_t>(layers.width) * layers.height * 4u))
+    {
+        return Fail("a baked terrain with layer textures out of range");
+    }
+    ok = ok && image(header.shape, m_Shape) && image(header.holes, m_Holes) && image(layers, m_Layers);
     if (ok && header.maskCount > 0)
     {
         if (header.maskCount > kMaxTerrainMasks || header.maskSide < 2 || header.maskSide > 4096)

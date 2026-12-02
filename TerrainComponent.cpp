@@ -52,7 +52,8 @@ bool TerrainComponent::TakeGround(const TerrainMesh& ground)
     m_Mesh = Deki3D::Mesh3D{};
     m_Mesh.vertices = ground.vertices.Data();
     m_Mesh.vertexCount = ground.VertexCount();
-    m_Mesh.layout = Deki3D::LayoutPNTC();
+    // Each corner's layers ride in its data: a shader's f.data0 and f.data1.
+    m_Mesh.layout = Deki3D::LayoutPNTCD();
     m_Mesh.indices = ground.indices.Data();
     m_Mesh.indexCount = ground.IndexCount();
     m_Mesh.indexBytes = 4;
@@ -297,21 +298,15 @@ void TerrainComponent::RefreshTextures()
     {
         return;
     }
-    // The terrain's own images: uTexture1 and uTexture2.
-    if (m_Asset->Map().Valid())
+    // The terrain's own images: uTexture1, its shape map, and uTextureArray,
+    // each layer's photo. uTexture2 is free.
+    if (m_Asset->ShapeMap().Valid())
     {
-        ground.shaderTextures[0] = &m_Asset->Map();
+        ground.shaderTextures[0] = &m_Asset->ShapeMap();
     }
-    if (m_Asset->Grain().Valid())
+    if (m_Asset->LayerTextures().Valid())
     {
-        ground.shaderTextures[1] = &m_Asset->Grain();
-    }
-    // Past four layers: uTexture2 is each texel's two strongest, the grain
-    // the array (uTextureArray), a layer an image.
-    if (m_Asset->LayerIndex().Valid() && m_Asset->GrainArray().Valid())
-    {
-        ground.shaderTextures[1] = &m_Asset->LayerIndex();
-        ground.shaderArray = &m_Asset->GrainArray();
+        ground.shaderArray = &m_Asset->LayerTextures();
     }
     // The ones the scene gives it: uTexture3 to uTexture6.
     const Deki::AssetRef<Deki2D::Sprite>* refs[kExtraTextures] = { &shaderTexture3, &shaderTexture4, &shaderTexture5,

@@ -4,7 +4,6 @@
 
 #include "deki-3d/Mesh3DBackend.h"  // NextRevision
 #include "deki-3d/MeshComponent.h"
-#include "deki-rendering/Etc2.h"
 
 #include <deki/Object.h>
 #include <deki/Scene.h>
@@ -35,63 +34,6 @@ constexpr float kDeepest = 16.0f;
 constexpr int kWaveShift = 7;
 constexpr int kWaveSide = 1 << kWaveShift;
 constexpr int kMostBedSide = 1024;
-
-// A ground map's colours, a texel at a time, however it is stored: on its
-// left half the ground's colour times its shade (TerrainTextures.h's
-// BuildGroundMap). An exported one is in ETC2 blocks; the last one decoded
-// is kept, as texels are asked for side by side.
-class GroundColours
-{
-public:
-    explicit GroundColours(const Deki3D::Texture3D& map)
-        : m_Map(map)
-    {
-        if (!map.Valid() || map.palette)
-        {
-            return;
-        }
-        m_Plain = map.format == Deki3D::TexelFormat::RGBA8888;
-        m_Blocks = Deki3D::IsCompressed(map.format);
-    }
-
-    bool Known() const { return m_Plain || m_Blocks; }
-    // The left half's side, in texels.
-    int Side() const { return m_Map.height; }
-
-    // Texel (x, y)'s colour, as the ground shows it: over the map's range of shade.
-    void At(int x, int y, uint8_t rgb[3])
-    {
-        const uint8_t* texel;
-        if (m_Plain)
-        {
-            texel = m_Map.pixels + (static_cast<size_t>(y) * m_Map.width + x) * 4;
-        }
-        else
-        {
-            const bool alpha = m_Map.format == Deki3D::TexelFormat::ETC2_RGBA8;
-            const size_t block = static_cast<size_t>(y / 4) * ((m_Map.width + 3) / 4) + x / 4;
-            if (block != m_Block)
-            {
-                DekiRendering::DecodeEtc2Block(alpha ? DekiRendering::Etc2Format::RGBA8
-                                                     : DekiRendering::Etc2Format::RGB8,
-                                               m_Map.pixels + block * (alpha ? 16 : 8), m_Texels);
-                m_Block = block;
-            }
-            texel = m_Texels + ((y & 3) * 4 + (x & 3)) * 4;
-        }
-        for (int i = 0; i < 3; ++i)
-        {
-            rgb[i] = static_cast<uint8_t>(std::min(texel[i] * kGroundShadeRange + 0.5f, 255.0f));
-        }
-    }
-
-private:
-    const Deki3D::Texture3D& m_Map;
-    bool m_Plain = false;
-    bool m_Blocks = false;
-    size_t m_Block = static_cast<size_t>(-1);
-    uint8_t m_Texels[64] = {};
-};
 
 // The scene's first Terrain.
 TerrainComponent* FirstTerrain(const Deki::Object* owner)
@@ -162,12 +104,6 @@ WaterComponent::WaterComponent()
     // water costs.
     m_Materials[kShore].opacity = 0.999f;
     m_Materials[kShore].hides = true;
-    // What water mirrors hides a shadow on it: none is read for it, which
-    // is a third of its cost on a small GPU.
-    for (Deki3D::Material3D& material : m_Materials)
-    {
-        material.shadowed = false;
-    }
 }
 
 WaterComponent::~WaterComponent() = default;
@@ -204,7 +140,7 @@ bool WaterComponent::BuildParts(float solidFrom)
     }
     const float across = m_Built;
     const float half = across * 0.5f;
-    // Where a place on the sheet is on the ground, as the ground map and the
+    // Where a place on the sheet is on the ground, as the ground's corners and the
     // image of the depth are laid: 0 to 1 across it. Across the sheet itself
     // with no Terrain.
     const bool known = m_BedOf != 0 && m_GroundSize > 0.0f;
@@ -529,10 +465,8 @@ void WaterComponent::RefreshBed()
             m_BedOf = 0;
             return;
         }
-        // The bed's colour: the ground's own, from its map; sand for a
-        // Terrain without one.
-        GroundColours colours(asset->Map());
-        const int mapSide = colours.Known() ? colours.Side() : 0;
+        // The bed's colour: the ground's own, as its corners have it; sand
+        // for a Terrain without their paint.
         const float level = self->GetWorldY() - ground->GetWorldY();
         for (int z = 0; z < side; ++z)
         {
@@ -547,15 +481,16 @@ void WaterComponent::RefreshBed()
                 // told apart finely.
                 const float root = std::sqrt(std::min(std::max(depth, 0.0f), kDeepest) / kDeepest);
                 uint8_t* texel = m_BedPixels.Data() + (static_cast<size_t>(z) * side + x) * 4;
-                texel[0] = 158;
-                texel[1] = 143;
-                texel[2] = 108;
-                if (mapSide > 0)
+                float rgb[3];
+                if (!asset->ColourAt(gx, gz, rgb))
                 {
-                    // The map's texel i of a side is at i / (side - 1) of the ground.
-                    colours.At(std::min(static_cast<int>(u * static_cast<float>(mapSide - 1) + 0.5f), mapSide - 1),
-                               std::min(static_cast<int>(v * static_cast<float>(mapSide - 1) + 0.5f), mapSide - 1),
-                               texel);
+                    rgb[0] = 158.0f / 255.0f;
+                    rgb[1] = 143.0f / 255.0f;
+                    rgb[2] = 108.0f / 255.0f;
+                }
+                for (int ch = 0; ch < 3; ++ch)
+                {
+                    texel[ch] = static_cast<uint8_t>(std::min(rgb[ch] * 255.0f + 0.5f, 255.0f));
                 }
                 texel[3] = static_cast<uint8_t>(root * 255.0f + 0.5f);
             }
@@ -583,6 +518,11 @@ void WaterComponent::RefreshBed()
 
 bool WaterComponent::Refresh()
 {
+    // Shadows off: none is read for it, a third of its cost on a small GPU.
+    for (Deki3D::Material3D& material : m_Materials)
+    {
+        material.shadowed = shadows;
+    }
     const float across = std::max(size, 1.0f);
     if (m_Built != across)
     {
@@ -616,8 +556,9 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
         // Lit, so it takes the scene's light; it casts no shadow.
         mesh->shading = Deki3D::ShadingModel::VertexLit;
         mesh->castShadows = false;
-        // The scene's mirror image is drawn for it.
-        mesh->mirrorsScene = mirrorScene;
+        // The scene's mirror image is drawn for it, for Mirror only.
+        mesh->mirrorsScene = reflection == WaterReflection::Mirror;
+        mesh->wantsProbe = reflection == WaterReflection::Probe;
         // The ground is wet where it laps it (terrain.shader).
         mesh->levelWater = true;
         if (mesh->shader.guid != shader.guid)
@@ -626,10 +567,16 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
             mesh->shader.ptr = nullptr;
             mesh->shader.loadAttempted = false;
         }
-        // uParams: how rough, how long a ripple is, and whether it mirrors
-        // the scene. uColor: its colour.
+        // uParams: how rough, how long a ripple is, and what it reflects
+        // (1 the mirror image, 2 the frame before, 3 the probe, 0 the sky)
+        // plus 4 when
+        // stylized. uColor: its colour.
+        const float reflects = reflection == WaterReflection::Mirror   ? 1.0f
+                               : reflection == WaterReflection::Screen ? 2.0f
+                               : reflection == WaterReflection::Probe  ? 3.0f
+                                                                       : 0.0f;
         const Deki::Vector3 params(std::min(std::max(ripples, 0.0f), 1.0f), std::max(rippleSize, 0.1f),
-                                   mirrorScene ? 1.0f : 0.0f);
+                                   reflects + (style == WaterStyle::Stylized ? 4.0f : 0.0f));
         if (mesh->shaderParams != params)
         {
             mesh->shaderParams = params;

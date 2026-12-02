@@ -1,9 +1,8 @@
-// What the terrain shader's images promise: a photo's grain, its brightness
-// against its average, from any texel format; the base layers' grain a
-// channel each; a ground map coloured by every layer's weight and photo, with
-// the base layers' shares in its spare channels; the rules that lay the
-// weights; holes cut from the mesh; and the files the editor keeps and the
-// game loads.
+// What a baked terrain promises: a layer's colour, its photo's average, from
+// any texel format; each corner carrying its layers, a byte each, and the
+// colour they mix to; a shape map facing as the ground does; the rules that
+// lay the weights; holes cut from the mesh; and the files the editor keeps
+// and the game loads.
 
 #include "TerrainAsset.h"
 #include "TerrainTextures.h"
@@ -14,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -22,17 +22,7 @@ namespace
 
 using namespace DekiTerrain;
 
-uint8_t GrainAt(const GroundPhoto& photo, int x, int y)
-{
-    return photo.grain.Data()[static_cast<size_t>(y) * kGroundPhotoSide + x];
-}
-
-const uint8_t* MapTexel(const Deki::Buffer<uint8_t>& map, int x, int y)
-{
-    return map.Data() + (static_cast<size_t>(y) * kGroundMapWidth + x) * 4;
-}
-
-TEST(TerrainTextures, FlatPhotoIsItsAverageInAnyFormat)
+TEST(TerrainTextures, APhotosColourIsItsAverageInAnyFormat)
 {
     const uint8_t rgb[3] = { 200, 10, 10 };
     const uint8_t rgba[4] = { 10, 200, 10, 255 };
@@ -47,103 +37,31 @@ TEST(TerrainTextures, FlatPhotoIsItsAverageInAnyFormat)
     const float averages[4][3] = { { 200, 10, 10 }, { 10, 200, 10 }, { 0, 0, 255 }, { 255, 255, 255 } };
     for (int i = 0; i < 4; ++i)
     {
-        GroundPhoto photo;
-        ASSERT_TRUE(BuildGroundPhoto(images[i], photo));
-        ASSERT_EQ(photo.grain.Count(), static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide);
+        float colour[3] = {};
+        ASSERT_TRUE(AverageColour(images[i], colour));
         for (int ch = 0; ch < 3; ++ch)
         {
-            EXPECT_NEAR(photo.average[ch], averages[i][ch] / 255.0f, 0.002f);
-        }
-        // Its own average everywhere: half way.
-        EXPECT_EQ(GrainAt(photo, 300, 100), 128);
-    }
-}
-
-TEST(TerrainTextures, PhotoIsItsDetailAgainstWhatIsRoundIt)
-{
-    // Fine stripes, dark and light: the average between, the dark below half
-    // way and the light above, as far either side.
-    constexpr int kSide = 64;
-    const auto photoOf = [&](int stripe)
-    {
-        std::vector<uint8_t> pixels(static_cast<size_t>(kSide) * kSide * 3);
-        for (int y = 0; y < kSide; ++y)
-        {
-            for (int x = 0; x < kSide; ++x)
-            {
-                uint8_t* p = pixels.data() + (static_cast<size_t>(y) * kSide + x) * 3;
-                p[0] = p[1] = p[2] = (x / stripe) % 2 == 0 ? 40 : 120;
-            }
-        }
-        return pixels;
-    };
-    const std::vector<uint8_t> fine = photoOf(4);
-    GroundPhoto photo;
-    ASSERT_TRUE(BuildGroundPhoto(GroundImage{ fine.data(), kSide, kSide, Deki3D::TexelFormat::RGB888 }, photo));
-    EXPECT_NEAR(photo.average[0] * 255.0f, 80.0f, 0.5f);
-    const int step = kGroundPhotoSide / kSide;
-    EXPECT_NEAR(GrainAt(photo, 2 * step, 200), 64, 6);   // 40 / 80, halved
-    EXPECT_NEAR(GrainAt(photo, 6 * step, 200), 191, 6);  // 120 / 80, halved
-
-    // Dark on the left half, light on the right: patches that size are what
-    // shows a photo repeat, so they are evened out.
-    const std::vector<uint8_t> halves = photoOf(kSide / 2);
-    ASSERT_TRUE(BuildGroundPhoto(GroundImage{ halves.data(), kSide, kSide, Deki3D::TexelFormat::RGB888 }, photo));
-    const int dark = GrainAt(photo, kGroundPhotoSide / 4, 200);
-    const int light = GrainAt(photo, kGroundPhotoSide * 3 / 4, 200);
-    EXPECT_LE(dark, 128);
-    EXPECT_GE(light, 128);
-    EXPECT_LT(light - dark, 64);  // 127 apart against the whole photo's average
-}
-
-TEST(TerrainTextures, MissingPhotoMakesNothing)
-{
-    GroundPhoto photo;
-    EXPECT_FALSE(BuildGroundPhoto(GroundImage{}, photo));
-}
-
-TEST(TerrainTextures, EachBaseLayersGrainInItsOwnChannel)
-{
-    // Grey photos, each with one light stripe of its own.
-    constexpr int kLayers = 3;
-    GroundPhoto photos[kLayers];
-    std::vector<uint8_t> pixels[kLayers];
-    for (int layer = 0; layer < kLayers; ++layer)
-    {
-        pixels[layer].assign(64 * 64 * 4, 100);
-        for (int y = 0; y < 64; ++y)
-        {
-            uint8_t* stripe = &pixels[layer][(static_cast<size_t>(y) * 64 + layer * 8) * 4];
-            stripe[0] = stripe[1] = stripe[2] = 200;
-        }
-        GroundImage image;
-        image.pixels = pixels[layer].data();
-        image.width = 64;
-        image.height = 64;
-        ASSERT_TRUE(BuildGroundPhoto(image, photos[layer]));
-    }
-    Deki::Buffer<uint8_t> grain;
-    ASSERT_TRUE(BuildGroundGrain(photos, kLayers, grain));
-    ASSERT_EQ(grain.Count(), static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide * 4);
-    const int across = kGroundPhotoSide / 64;  // grain texels a photo texel
-    for (int layer = 0; layer < kBaseLayers; ++layer)
-    {
-        const uint8_t onStripe =
-            grain[(static_cast<size_t>(10) * kGroundPhotoSide + layer * 8 * across + across / 2) * 4 + layer];
-        const uint8_t offStripe = grain[(static_cast<size_t>(10) * kGroundPhotoSide + 60 * across) * 4 + layer];
-        if (layer < kLayers)
-        {
-            EXPECT_GT(onStripe, offStripe + 40) << "layer " << layer << " has its own grain";
-        }
-        else
-        {
-            EXPECT_EQ(onStripe, 128) << "a layer past the count has none";
+            EXPECT_NEAR(colour[ch], averages[i][ch] / 255.0f, 0.002f);
         }
     }
+
+    // Stripes, dark and light: the colour between.
+    std::vector<uint8_t> stripes(static_cast<size_t>(64) * 64 * 3);
+    for (size_t i = 0; i < static_cast<size_t>(64) * 64; ++i)
+    {
+        stripes[i * 3] = stripes[i * 3 + 1] = stripes[i * 3 + 2] = (i % 64) / 4 % 2 == 0 ? 40 : 120;
+    }
+    float colour[3] = {};
+    ASSERT_TRUE(AverageColour(GroundImage{ stripes.data(), 64, 64, Deki3D::TexelFormat::RGB888 }, colour));
+    EXPECT_NEAR(colour[0] * 255.0f, 80.0f, 1.0f);
 }
 
-namespace
+TEST(TerrainTextures, AMissingPhotoIsGrey)
 {
+    float colour[3] = {};
+    EXPECT_FALSE(AverageColour(GroundImage{}, colour));
+    EXPECT_FLOAT_EQ(colour[1], 0.5f);
+}
 
 // A flat surface (facing up, shade 1) n to a side.
 std::vector<uint8_t> FlatSurface(int n)
@@ -174,66 +92,109 @@ std::vector<uint8_t> Weights(int side, int layers, int right, int left)
     return w;
 }
 
-}  // namespace
-
-TEST(TerrainTextures, TheMapIsTheColourEveryLayerMixes)
+// A grid of `n` corners a side, flat, as BuildTerrainMesh leaves it before
+// it is painted.
+TerrainMesh FlatGrid(int n)
 {
-    const std::vector<uint8_t> surface = FlatSurface(33);
-    // Layer 7 (past the base) on the left, layer 2 on the right.
+    TerrainMesh mesh;
+    mesh.resolution = n;
+    EXPECT_TRUE(mesh.vertices.Allocate(static_cast<size_t>(n) * n, Deki::Memory::External));
+    EXPECT_TRUE(mesh.surface.Allocate(static_cast<size_t>(n) * n * 4, Deki::Memory::External));
+    const std::vector<uint8_t> surface = FlatSurface(n);
+    std::memcpy(mesh.surface.Data(), surface.data(), surface.size());
+    for (size_t i = 0; i < mesh.vertices.Count(); ++i)
+    {
+        mesh.vertices[i] = Deki3D::VertexPNTCD{};
+    }
+    return mesh;
+}
+
+TEST(TerrainTextures, EachCornerCarriesItsLayersAndTheirColour)
+{
+    constexpr int kCorners = 33;
+    TerrainMesh mesh = FlatGrid(kCorners);
+    // Layer 7, the last a corner carries, on the left; layer 2 on the right.
     const std::vector<uint8_t> weights = Weights(64, 8, 2, 7);
-    float averages[8][3] = {};
-    averages[2][0] = 1.0f;  // red
-    averages[7][2] = 1.0f;  // blue
-    GroundMapSpec spec;
-    spec.surface = surface.data();
-    spec.surfaceResolution = 33;
+    float colours[8][3] = {};
+    colours[2][0] = 1.0f;  // red
+    colours[7][2] = 1.0f;  // blue
+    GroundSpec spec;
+    spec.surface = mesh.surface.Data();
+    spec.surfaceResolution = kCorners;
     spec.weights = weights.data();
     spec.weightSide = 64;
     spec.layerCount = 8;
-    spec.average = averages;
-    Deki::Buffer<uint8_t> map;
-    ASSERT_TRUE(BuildGroundMap(spec, map));
-    ASSERT_EQ(map.Count(), static_cast<size_t>(kGroundMapWidth) * kGroundMapHeight * 4);
-    const uint8_t* left = MapTexel(map, 100, 500);
-    const uint8_t* right = MapTexel(map, kGroundMapSide - 100, 500);
-    // Shade 1 is 255 / kGroundShadeRange.
-    EXPECT_NEAR(left[2], 204, 2) << "a layer past the base still colours the map";
-    EXPECT_LE(left[0], 2);
-    EXPECT_NEAR(right[0], 204, 2);
-    const uint8_t* rightLies = MapTexel(map, kGroundMapSide + kGroundMapSide - 100, 500);
-    EXPECT_NEAR(rightLies[0], 128, 1) << "flat ground faces up";
-    EXPECT_NEAR(rightLies[1], 128, 1);
-    EXPECT_EQ(rightLies[2], 255) << "layer 2's share, in the right half's blue";
-    EXPECT_EQ(right[3], 0) << "no layer 1 there";
-    EXPECT_EQ(MapTexel(map, kGroundMapSide + 100, 500)[2], 0) << "nor layer 2 on the left";
+    spec.colours = colours;
+    spec.patches = 0.0f;
+    Deki::Buffer<TerrainCorner> corners;
+    ASSERT_TRUE(PaintTerrainMesh(spec, mesh, &corners));
+    ASSERT_EQ(corners.Count(), static_cast<size_t>(kCorners) * kCorners);
+    const Deki3D::VertexPNTCD& left = mesh.vertices[static_cast<size_t>(16) * kCorners + 2];
+    const Deki3D::VertexPNTCD& right = mesh.vertices[static_cast<size_t>(16) * kCorners + kCorners - 3];
+    EXPECT_EQ(left.data[7], 255) << "the eighth layer, in the second four bytes";
+    EXPECT_EQ(left.data[2], 0);
+    EXPECT_EQ(right.data[2], 255);
+    EXPECT_EQ(left.color, 0xFFFF0000u) << "blue, at shade 1";
+    EXPECT_EQ(right.color, 0xFF0000FFu) << "red";
+    const TerrainCorner& paint = corners[static_cast<size_t>(16) * kCorners + 2];
+    EXPECT_EQ(paint.colour, left.color);
+    EXPECT_EQ(std::memcmp(paint.layers, left.data, sizeof(left.data)), 0) << "the same paint, row by row";
+
+    // Where the two meet, a corner's bytes still add up to 255.
+    for (int x = 0; x < kCorners; ++x)
+    {
+        const uint8_t* data = mesh.vertices[static_cast<size_t>(5) * kCorners + x].data;
+        int sum = 0;
+        for (int layer = 0; layer < 8; ++layer)
+        {
+            sum += data[layer];
+        }
+        EXPECT_EQ(sum, 255) << "corner " << x;
+    }
 }
 
 TEST(TerrainTextures, NoWeightsIsTheFirstLayer)
 {
-    const std::vector<uint8_t> surface = FlatSurface(33);
+    TerrainMesh mesh = FlatGrid(17);
     std::vector<uint8_t> weights(static_cast<size_t>(16) * 16 * 2, 0);
-    float averages[2][3] = { { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } };
-    GroundMapSpec spec;
-    spec.surface = surface.data();
-    spec.surfaceResolution = 33;
+    float colours[2][3] = { { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } };
+    GroundSpec spec;
+    spec.surface = mesh.surface.Data();
+    spec.surfaceResolution = 17;
     spec.weights = weights.data();
     spec.weightSide = 16;
     spec.layerCount = 2;
-    spec.average = averages;
-    Deki::Buffer<uint8_t> map;
-    ASSERT_TRUE(BuildGroundMap(spec, map));
-    EXPECT_NEAR(MapTexel(map, 300, 300)[1], 204, 2);
+    spec.colours = colours;
+    spec.patches = 0.0f;
+    ASSERT_TRUE(PaintTerrainMesh(spec, mesh));
+    EXPECT_EQ(mesh.vertices[100].data[0], 255);
+    EXPECT_EQ(mesh.vertices[100].color, 0xFF00FF00u);
+}
+
+TEST(TerrainTextures, TheShapeMapFacesAsTheGroundDoes)
+{
+    const std::vector<uint8_t> surface = FlatSurface(33);
+    GroundSpec spec;
+    spec.surface = surface.data();
+    spec.surfaceResolution = 33;
+    Deki::Buffer<uint8_t> shape;
+    ASSERT_TRUE(BuildShapeMap(spec, shape));
+    ASSERT_EQ(shape.Count(), static_cast<size_t>(kShapeMapSide) * kShapeMapSide * 4);
+    const uint8_t* texel = shape.Data() + (static_cast<size_t>(500) * kShapeMapSide + 300) * 4;
+    EXPECT_NEAR(texel[0], 128, 1) << "flat ground faces up";
+    EXPECT_NEAR(texel[1], 128, 1);
+    EXPECT_NEAR(texel[2], 204, 1) << "no crags: 1 over 1.25";
 }
 
 TEST(TerrainTextures, NoSurfaceOrWeightsMakesNothing)
 {
-    Deki::Buffer<uint8_t> map;
-    EXPECT_FALSE(BuildGroundMap(GroundMapSpec{}, map));
-    const std::vector<uint8_t> surface = FlatSurface(33);
-    GroundMapSpec spec;
-    spec.surface = surface.data();
-    spec.surfaceResolution = 33;
-    EXPECT_FALSE(BuildGroundMap(spec, map)) << "no weights";
+    Deki::Buffer<uint8_t> shape;
+    EXPECT_FALSE(BuildShapeMap(GroundSpec{}, shape));
+    TerrainMesh mesh = FlatGrid(9);
+    GroundSpec spec;
+    spec.surface = mesh.surface.Data();
+    spec.surfaceResolution = 9;
+    EXPECT_FALSE(PaintTerrainMesh(spec, mesh)) << "no weights";
 }
 
 namespace
@@ -325,7 +286,6 @@ TEST(TerrainFiles, TheSourceReadsBackAsItWasWritten)
 {
     TerrainSource s = Ground(65, 0.3f, true, 6);
     s.layers[2].texture = "0123abcd-0000-1111-2222-333344445555";
-    s.bakeGrain = false;
     s.generator.seed = 42;
     s.rules.sand = 5;
     s.weights[17] = 99;
@@ -338,7 +298,6 @@ TEST(TerrainFiles, TheSourceReadsBackAsItWasWritten)
     EXPECT_EQ(back.resolution, s.resolution);
     EXPECT_EQ(back.LayerCount(), 6);
     EXPECT_TRUE(back.layers[2] == s.layers[2]);
-    EXPECT_FALSE(back.bakeGrain);
     EXPECT_EQ(back.generator.seed, 42);
     EXPECT_EQ(back.rules.sand, 5);
     EXPECT_TRUE(back.heights == s.heights);
@@ -377,15 +336,9 @@ TEST(TerrainFiles, ABakedTerrainLoadsAsItWasBaked)
     TerrainAsset baked;
     ASSERT_TRUE(BakeTerrain(s, photos.data(), baked));
     ASSERT_TRUE(baked.Valid());
-    EXPECT_TRUE(baked.Map().Valid());
+    ASSERT_TRUE(baked.ShapeMap().Valid());
+    EXPECT_EQ(baked.ShapeMap().width, kShapeMapSide);
     EXPECT_EQ(baked.LayerCount(), 6);
-    // Past four layers the grain is an index and an array, a layer an image.
-    EXPECT_FALSE(baked.Grain().Valid());
-    ASSERT_TRUE(baked.LayerIndex().Valid());
-    ASSERT_TRUE(baked.GrainArray().Valid());
-    EXPECT_EQ(baked.GrainArray().layers, 6);
-    EXPECT_EQ(baked.GrainArray().height, kGroundPhotoSide);
-    EXPECT_EQ(baked.LayerIndex().filter, Deki::TextureFilter::Point);
 
     Deki::Buffer<uint8_t> file;
     ASSERT_TRUE(baked.Encode(file));
@@ -396,111 +349,135 @@ TEST(TerrainFiles, ABakedTerrainLoadsAsItWasBaked)
     EXPECT_EQ(loaded.Mesh().ChunkCount(), baked.Mesh().ChunkCount());
     EXPECT_EQ(loaded.LayerCount(), 6);
     EXPECT_NEAR(loaded.Heights().Sample(20.0f, 0.0f), baked.Heights().Sample(20.0f, 0.0f), 0.01f);
-    EXPECT_EQ(std::memcmp(loaded.Map().pixels, baked.Map().pixels,
-                          static_cast<size_t>(kGroundMapWidth) * kGroundMapHeight * 4),
+    EXPECT_EQ(std::memcmp(loaded.ShapeMap().pixels, baked.ShapeMap().pixels,
+                          static_cast<size_t>(kShapeMapSide) * kShapeMapSide * 4),
               0);
     EXPECT_EQ(loaded.Mesh().vertices[100].color, baked.Mesh().vertices[100].color);
-    ASSERT_TRUE(loaded.GrainArray().Valid());
-    EXPECT_EQ(loaded.GrainArray().layers, 6);
-    EXPECT_EQ(std::memcmp(loaded.LayerIndex().pixels, baked.LayerIndex().pixels, 64 * 64 * 4), 0);
+    EXPECT_EQ(std::memcmp(loaded.Mesh().vertices[100].data, baked.Mesh().vertices[100].data, 8), 0);
+    float before[6] = {};
+    float after[6] = {};
+    baked.LayersAt(10.0f, -3.0f, before, 6);
+    loaded.LayersAt(10.0f, -3.0f, after, 6);
+    for (int layer = 0; layer < 6; ++layer)
+    {
+        EXPECT_FLOAT_EQ(after[layer], before[layer]);
+    }
 
     file.Data()[0] = 'X';
     EXPECT_FALSE(loaded.LoadFromMemory(file.Data(), file.Count()));
 }
 
-TEST(TerrainFiles, UpToFourLayersTheGrainIsOneImage)
+TEST(TerrainTextures, ALayerTextureIsItsPhotoAgainstItsAverage)
 {
-    TerrainSource s = Ground(65, 0.2f, true, 4);
-    ASSERT_TRUE(PaintTerrainByRules(s));
-    const std::vector<GroundImage> photos = GreyPhotos(4);
-    TerrainAsset baked;
-    ASSERT_TRUE(BakeTerrain(s, photos.data(), baked));
-    EXPECT_TRUE(baked.Grain().Valid());
-    EXPECT_FALSE(baked.LayerIndex().Valid());
-    EXPECT_FALSE(baked.GrainArray().Valid());
-}
-
-TEST(TerrainTextures, TheIndexHoldsEachTexelsTwoStrongestLayers)
-{
-    constexpr int kLayers = 6;
-    uint8_t weights[2 * 2 * kLayers] = {};
-    weights[0 * kLayers + 4] = 255;  // layer 4 alone
-    weights[1 * kLayers + 1] = 60;   // layer 5 the most, then 1
-    weights[1 * kLayers + 5] = 180;
-    weights[1 * kLayers + 2] = 15;
-    weights[2 * kLayers + 0] = 100;  // 0 and 3 even
-    weights[2 * kLayers + 3] = 100;
-    GroundMapSpec spec;
-    spec.weights = weights;
-    spec.weightSide = 2;
-    spec.layerCount = kLayers;
-    Deki::Buffer<uint8_t> index;
-    ASSERT_TRUE(BuildLayerIndex(spec, index));
-    ASSERT_EQ(index.Count(), 16u);
-    EXPECT_EQ(index[0], 4);
-    EXPECT_EQ(index[1], 4) << "alone: the next is itself";
-    EXPECT_EQ(index[2], 0);
-    EXPECT_EQ(index[4], 5);
-    EXPECT_EQ(index[5], 1);
-    EXPECT_NEAR(index[6], 255 * 60 / 240, 1);
-    EXPECT_EQ(index[10], 128) << "half of each";
-    EXPECT_NE(index[8], index[9]);
-    EXPECT_EQ(index[3], 4) << "alone: the one a single read takes";
-
-    const std::vector<GroundImage> images = GreyPhotos(1);
-    GroundPhoto photos[3];
-    ASSERT_TRUE(BuildGroundPhoto(images[0], photos[1]));
-    Deki::Buffer<uint8_t> array;
-    ASSERT_TRUE(BuildGrainArray(photos, 3, array));
-    EXPECT_EQ(array.Count(), static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide * 3);
-    EXPECT_EQ(array[static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide + 7], 128);
-    EXPECT_EQ(array[5], 128) << "no photo: half way";
-}
-
-TEST(TerrainTextures, OneReadTakesEachLayerAsOftenAsItsShare)
-{
-    // Layer 1 three parts, layer 3 one: a shader reading one grain takes
-    // layer 3 in a quarter of the texels, spread evenly.
-    constexpr int kLayers = 5;
-    constexpr int kSide = 16;
-    uint8_t weights[kSide * kSide * kLayers] = {};
-    for (int t = 0; t < kSide * kSide; ++t)
+    // Half the texels dark, half light: an average of 100, 50, 25.
+    std::vector<uint8_t> photo(8 * 8 * 3);
+    for (size_t i = 0; i < 64; ++i)
     {
-        weights[t * kLayers + 1] = 192;
-        weights[t * kLayers + 3] = 64;
+        const bool light = (i / 8) < 4;
+        photo[i * 3] = light ? 150 : 50;
+        photo[i * 3 + 1] = light ? 75 : 25;
+        photo[i * 3 + 2] = light ? 50 : 0;
     }
-    GroundMapSpec spec;
-    spec.weights = weights;
-    spec.weightSide = kSide;
-    spec.layerCount = kLayers;
-    Deki::Buffer<uint8_t> index;
-    ASSERT_TRUE(BuildLayerIndex(spec, index));
-    int third = 0;
-    int firstQuarter = 0;
-    for (int t = 0; t < kSide * kSide; ++t)
+    const GroundImage photos[2] = { GroundImage{ photo.data(), 8, 8, Deki3D::TexelFormat::RGB888 }, GroundImage{} };
+    Deki::Buffer<uint8_t> layers;
+    ASSERT_TRUE(BuildLayerTextures(photos, 2, layers));
+    constexpr size_t kImage = static_cast<size_t>(kLayerTextureSide) * kLayerTextureSide * 4;
+    ASSERT_EQ(layers.Count(), kImage * 2);
+    // The first layer's average, 128 a channel, as it is far from the edges
+    // of its light half (1.5 times its average) and its dark half (half).
+    double sum[3] = {};
+    for (size_t i = 0; i < kImage / 4; ++i)
     {
-        const uint8_t picked = index[static_cast<size_t>(t) * 4 + 3];
-        EXPECT_TRUE(picked == 1 || picked == 3);
-        third += picked == 3 ? 1 : 0;
-        firstQuarter += picked == 3 && t / kSide < 4 && t % kSide < 4 ? 1 : 0;
+        for (int ch = 0; ch < 3; ++ch)
+        {
+            sum[ch] += layers[i * 4 + ch];
+        }
+        EXPECT_EQ(layers[i * 4 + 3], 255);
     }
-    EXPECT_EQ(third, kSide * kSide / 4);
-    EXPECT_EQ(firstQuarter, 4) << "each 4 x 4 block alike";
+    for (int ch = 0; ch < 3; ++ch)
+    {
+        EXPECT_NEAR(sum[ch] / (kImage / 4), 128.0, 1.0);
+    }
+    const size_t light = (static_cast<size_t>(kLayerTextureSide) / 8 * kLayerTextureSide + kLayerTextureSide / 2) * 4;
+    const size_t dark = (static_cast<size_t>(kLayerTextureSide) * 7 / 8 * kLayerTextureSide + kLayerTextureSide / 2) * 4;
+    EXPECT_NEAR(layers[light], 192, 1);
+    EXPECT_NEAR(layers[light + 1], 192, 1);
+    EXPECT_EQ(layers[light + 2], 255);  // twice its average, past the most a texel holds
+    EXPECT_NEAR(layers[dark], 64, 1);
+    EXPECT_NEAR(layers[dark + 2], 0, 1);
+    // A layer without a photo is its average all over.
+    for (size_t i = kImage; i < kImage * 2; ++i)
+    {
+        ASSERT_EQ(layers[i], 128);
+    }
 }
 
-TEST(TerrainFiles, WithoutGrainTheTerrainBakesNone)
+TEST(TerrainTextures, TheLayerPickTakesEveryValueAsOftenAsAnother)
 {
     TerrainSource s = Ground(65, 0.2f, false);
-    s.bakeGrain = false;
     TerrainAsset baked;
     ASSERT_TRUE(BakeTerrain(s, nullptr, baked));
-    EXPECT_TRUE(baked.Map().Valid());
-    EXPECT_FALSE(baked.Grain().Valid());
+    const uint8_t* map = baked.ShapeMap().pixels;
+    ASSERT_NE(map, nullptr);
+    // A quarter of the texels in each quarter of 0 to 255.
+    size_t quarters[4] = {};
+    constexpr size_t kTexels = static_cast<size_t>(kShapeMapSide) * kShapeMapSide;
+    for (size_t i = 0; i < kTexels; ++i)
+    {
+        ++quarters[map[i * 4 + 3] / 64];
+    }
+    for (size_t count : quarters)
+    {
+        EXPECT_NEAR(static_cast<double>(count) / kTexels, 0.25, 0.01);
+    }
+    // Smooth: texels side by side are close, as noise in blobs is.
+    double step = 0.0;
+    for (size_t i = 0; i + 1 < kTexels; i += 7)
+    {
+        step += std::abs(static_cast<int>(map[i * 4 + 3]) - static_cast<int>(map[(i + 1) * 4 + 3]));
+    }
+    EXPECT_LT(step / (kTexels / 7), 40.0);
+}
+
+TEST(TerrainFiles, TheLayersPhotosAreBakedAndLoaded)
+{
+    TerrainSource s = Ground(65, 0.2f, false);
+    const std::vector<GroundImage> photos = GreyPhotos(s.LayerCount());
+    TerrainAsset baked;
+    ASSERT_TRUE(BakeTerrain(s, photos.data(), baked));
+    const Deki3D::Texture3D& layers = baked.LayerTextures();
+    ASSERT_TRUE(layers.Valid());
+    EXPECT_EQ(layers.width, kLayerTextureSide);
+    EXPECT_EQ(layers.height, kLayerTextureSide);
+    EXPECT_EQ(layers.layers, s.LayerCount());
+    EXPECT_NE(layers.revision, 0u);
+
     Deki::Buffer<uint8_t> file;
     ASSERT_TRUE(baked.Encode(file));
     TerrainAsset loaded;
     ASSERT_TRUE(loaded.LoadFromMemory(file.Data(), file.Count()));
-    EXPECT_FALSE(loaded.Grain().Valid());
+    ASSERT_TRUE(loaded.LayerTextures().Valid());
+    EXPECT_EQ(loaded.LayerTextures().layers, s.LayerCount());
+    EXPECT_EQ(std::memcmp(loaded.LayerTextures().pixels, layers.pixels,
+                          static_cast<size_t>(kLayerTextureSide) * kLayerTextureSide * 4 * s.LayerCount()),
+              0);
+
+    // No photos, no layer textures.
+    TerrainAsset bare;
+    ASSERT_TRUE(BakeTerrain(s, nullptr, bare));
+    EXPECT_FALSE(bare.LayerTextures().Valid());
+}
+
+TEST(TerrainFiles, WithoutPhotosTheLayersAreGrey)
+{
+    TerrainSource s = Ground(65, 0.2f, false);
+    s.patches = 0.0f;  // no drier and lusher patches to tint it
+    TerrainAsset baked;
+    ASSERT_TRUE(BakeTerrain(s, nullptr, baked));
+    float rgb[3] = {};
+    ASSERT_TRUE(baked.ColourAt(0.0f, 0.0f, rgb));
+    EXPECT_NEAR(rgb[0], rgb[1], 0.01f);
+    EXPECT_NEAR(rgb[1], rgb[2], 0.01f);
 }
 
 TEST(TerrainFiles, AHoleIsCutFromTheGround)
@@ -593,89 +570,33 @@ TEST(TerrainFiles, AHeightmapIsReadBetweenItsPixels)
 
 }  // namespace
 
-TEST(TerrainTextures, LayersMeetByHeightAlongARaggedEdge)
-{
-    const std::vector<uint8_t> surface = FlatSurface(33);
-    // Layer 0 on the left fading evenly into layer 1 on the right.
-    constexpr int kSide = 64;
-    std::vector<uint8_t> weights(static_cast<size_t>(kSide) * kSide * 2);
-    for (int y = 0; y < kSide; ++y)
-    {
-        for (int x = 0; x < kSide; ++x)
-        {
-            const uint8_t right = static_cast<uint8_t>(x * 255 / (kSide - 1));
-            weights[(static_cast<size_t>(y) * kSide + x) * 2 + 0] = static_cast<uint8_t>(255 - right);
-            weights[(static_cast<size_t>(y) * kSide + x) * 2 + 1] = right;
-        }
-    }
-    // Layer 0's photo in bumps, layer 1's level.
-    GroundPhoto photos[2];
-    ASSERT_TRUE(
-        photos[0].grain.Allocate(static_cast<size_t>(kGroundPhotoSide) * kGroundPhotoSide, Deki::Memory::External));
-    for (int y = 0; y < kGroundPhotoSide; ++y)
-    {
-        for (int x = 0; x < kGroundPhotoSide; ++x)
-        {
-            photos[0].grain[static_cast<size_t>(y) * kGroundPhotoSide + x] = ((x / 128) + (y / 128)) % 2 ? 230 : 30;
-        }
-    }
-    float averages[2][3] = { { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } };
-    GroundMapSpec spec;
-    spec.surface = surface.data();
-    spec.surfaceResolution = 33;
-    spec.weights = weights.data();
-    spec.weightSide = kSide;
-    spec.layerCount = 2;
-    spec.average = averages;
-    spec.photos = photos;
-    spec.size = 240.0f;
-    spec.photoSpan = 6.0f;
-    const auto between = [&](float blend, int& leftShare, int& rightShare)
-    {
-        spec.heightBlend = blend;
-        Deki::Buffer<uint8_t> map;
-        EXPECT_TRUE(BuildGroundMap(spec, map));
-        // How many texels across the middle hold a real mix of the two.
-        int mixed = 0;
-        for (int y = 100; y < 900; y += 7)
-        {
-            for (int x = 300; x < 724; ++x)
-            {
-                const int share = MapTexel(map, x, y)[3];
-                mixed += share > 40 && share < 215;
-            }
-        }
-        leftShare = MapTexel(map, 5, 500)[3];
-        rightShare = MapTexel(map, kGroundMapSide - 5, 500)[3];
-        return mixed;
-    };
-    int left = 0, right = 0;
-    const int smooth = between(0.0f, left, right);
-    EXPECT_LT(left, 5);
-    EXPECT_GT(right, 250);
-    const int ragged = between(1.0f, left, right);
-    EXPECT_LT(ragged, smooth / 4) << "few texels are a mix: the layers meet along an edge";
-    EXPECT_LT(left, 5) << "away from where they meet, as it was";
-    EXPECT_GT(right, 250);
-}
-
-TEST(TerrainFiles, HeightBlendIsKeptInTheFile)
+TEST(TerrainFiles, PatchesAndCragsAreKeptInTheFile)
 {
     TerrainSource source;
     source.Reset(0.2f);
-    source.heightBlend = 0.6f;
     source.patches = 0.5f;
     source.crags = 1.5f;
-    source.photoSpan = 4.0f;
     std::vector<uint8_t> bytes;
     ASSERT_TRUE(EncodeTerrainSource(source, bytes));
     TerrainSource back;
     std::string error;
     ASSERT_TRUE(DecodeTerrainSource(bytes.data(), bytes.size(), back, error)) << error;
-    EXPECT_NEAR(back.heightBlend, 0.6f, 0.01f);
     EXPECT_NEAR(back.patches, 0.5f, 0.01f);
     EXPECT_NEAR(back.crags, 1.5f, 0.01f);
-    EXPECT_FLOAT_EQ(back.photoSpan, 4.0f);
+}
+
+TEST(TerrainFiles, MoreLayersThanACornerCarriesIsNotRead)
+{
+    TerrainSource source = Ground(17, 0.2f, false, kMaxTerrainLayers);
+    std::vector<uint8_t> bytes;
+    ASSERT_TRUE(EncodeTerrainSource(source, bytes));
+    // The layer count is the header's sixth number.
+    int32_t more = kMaxTerrainLayers + 1;
+    std::memcpy(bytes.data() + 20, &more, sizeof(more));
+    TerrainSource back;
+    std::string error;
+    EXPECT_FALSE(DecodeTerrainSource(bytes.data(), bytes.size(), back, error));
+    EXPECT_NE(error.find("more layers"), std::string::npos) << error;
 }
 
 // What stands or grows on the ground asks it: masks, layers, which way it faces.
@@ -795,16 +716,18 @@ TEST(TerrainFiles, TheGroundTellsItsLayersAndWhichWayItFaces)
     EXPECT_LT(rgb[1], 0.9f);
 }
 
-TEST(TerrainFiles, PastFourLayersTheGroundStillTellsThemApart)
+TEST(TerrainFiles, EightLayersAreToldApart)
 {
-    TerrainSource s = Ground(65, 0.2f, false, 6);
-    LayRight(s, 5, s.weightSide / 2);
+    TerrainSource s = Ground(65, 0.2f, false, kMaxTerrainLayers);
+    LayRight(s, kMaxTerrainLayers - 1, s.weightSide / 2);
     TerrainAsset baked;
     ASSERT_TRUE(BakeTerrain(s, nullptr, baked));
-    ASSERT_TRUE(baked.LayerIndex().Valid());
-    float shares[6] = {};
-    baked.LayersAt(20.0f, 0.0f, shares, 6);
-    EXPECT_NEAR(shares[5], 1.0f, 0.02f);
-    baked.LayersAt(-20.0f, 0.0f, shares, 6);
+    float shares[kMaxTerrainLayers] = {};
+    baked.LayersAt(20.0f, 0.0f, shares, kMaxTerrainLayers);
+    EXPECT_NEAR(shares[kMaxTerrainLayers - 1], 1.0f, 0.02f);
+    baked.LayersAt(-20.0f, 0.0f, shares, kMaxTerrainLayers);
+    EXPECT_NEAR(shares[0], 1.0f, 0.02f);
+    // A caller counting fewer gets the rest as the first.
+    baked.LayersAt(20.0f, 0.0f, shares, 4);
     EXPECT_NEAR(shares[0], 1.0f, 0.02f);
 }

@@ -5,8 +5,9 @@
 
 Ground for the Deki engine, made in the editor: heights from a generator
 (mountains and valleys worn by water) or a heightmap, holes into caves, and
-layers of photos painted over it. The editor bakes it, so a game only loads
-it: nothing is made when a scene starts.
+up to eight layers painted over it, carried by its corners. The editor bakes
+it, so a game only loads it: nothing is made when a scene starts. What the
+layers look like is the Mesh's shader's.
 
 Part of [Deki Engine](https://github.com/dekiengine/deki-engine). Needs
 [deki-3d](https://github.com/dekiengine/deki-3d), which draws it, on the GPU
@@ -27,7 +28,7 @@ The Inspector edits the file, each change one step of Undo:
 |---|---|
 | Brushes | **Raise** (Shift lowers), **Smooth**, **Flatten** (to a Level; Ctrl and click picks the ground's), **Paint** (a layer over the others), **Holes** (Shift fills) and **Mask** (a mask, shown in pink; Shift rubs out), with Brush Size and Strength. Drag over the ground in the Scene view's 3D view; the ring shows where. Each stroke is one step of Undo. While it lasts the ground is drawn from its corners' colours; it is baked when the stroke ends. |
 | Ground | Size, Height and Resolution (65, 129, 257 or 513 heights a side), with **Apply**. A new resolution is read from the old heights. **Import Heightmap** takes the heights from a greyscale image in the project: black the lowest ground, white the highest, the image's top the ground's -Z edge. A 16-bit PNG keeps its 65,536 levels, so slopes stay smooth; 8-bit images (PNG, JPG, TGA, BMP) have 256. **Wear Peaks** wears needle peaks and knife ridges down, as mountains have none: no summit stays steeper than **Steepest Peak** (degrees; 60 takes only the needles, 50 wears the range down more) nor sharper at its top than a dome of **Sharpest Peak** (a radius). Peaks keep their points and ridges, and gentler ground stays as it is. |
-| Layers | The layers, each a photo (a texture in the project): pick one, **Add Layer**, **Remove**. **Bake Grain** bakes the base layers' grain for a shader that reads it. |
+| Layers | Up to eight layers, each drawn with its photo (a texture in the project): pick one, **Add Layer**, **Remove**. Patches and Crags ("Patches and Crags", below). |
 | Masks | The masks, each under a name: type one and **Add Mask**, or **Remove**. Paint them with the Mask brush ("Asking the ground", below). |
 | Generator | Seed, Mountains, Features, Warp, Erosion and Erosion Steps; **Generate** replaces the heights. |
 | Paint By Rules | Lays the layers by the lie of the ground: a ground layer, patches of earth, rock where it is steep, snow above the Snow Line, sand below the Shore Line. Each says its layer (-1: none); **Paint** replaces the weights. |
@@ -84,13 +85,11 @@ each a byte a texel at the weights' size (512 a side: 256 KB in a build). A
 mask with nothing painted on it is not baked: it adds nothing to a build and
 reads as 0 everywhere.
 
-The questions read what is baked for drawing (the heights, the ground map,
-past four layers the index), so they add no memory to a game. Height and
-normal are a few sums; colour and layers read the map, which a build may
-hold compressed: a block of it is decoded when a place in another block is
-asked for, so asking for places side by side is cheaper than asking all
-over. They are for making things (grass grown round the camera, a rock set
-down), not for every pixel of every frame.
+The questions read the heights and each corner's paint, kept row by row
+beside the mesh (12 bytes a corner: 3 MB at 513 corners a side). Each is a
+few sums between the four corners round the place. They are for making
+things (grass grown round the camera, a rock set down), not for every pixel
+of every frame.
 
 After a stroke of a brush the whole terrain is baked again and `Revision`
 changes; there is no telling which part changed.
@@ -117,21 +116,22 @@ static MyBrush s_Brush;
 static DekiEditor::TerrainBrushRegistrar s_Registrar(&s_Brush);
 ```
 
-[deki-scatter](https://github.com/dekiengine/deki-scatter)'s Objects brush is
+[deki-placement](https://github.com/dekiengine/deki-placement)'s Place brush is
 one: it lays a project's models on the ground.
 
 ## Layers
 
-A terrain has up to 64 layers. Every layer's colour reaches the ground map, so
-from afar each looks right whatever their number. The first four are the
-base: their shares ride in the ground map's spare channels and their grain is
-one image, so four layers cost what one does to draw.
+A terrain has up to eight layers, painted with the Paint brush or laid by
+rules. Each corner of the mesh carries how much of each lies there, a byte a
+layer (deki-3d's `VertexPNTCD`), and the colour they mix to, from each
+layer's photo's average, with the ground's patches and shade. Between
+corners the GPU blends them, so the paint is as fine as the corners: 3.9 m
+on a 2 km terrain of 513 corners a side. Edges sharper than that, a path or
+a road, are best drawn as meshes of their own laid on the ground.
 
-Past four, the grain comes another way, at the same cost whatever the number:
-an index image holds each spot's two strongest layers and how much of each,
-and an array holds every layer's grain, an image a layer. A pixel reads the
-index, then the two layers' grain from the array: one read more than the base
-four take.
+Each layer's photo goes to the shader too, as it is, in one array: a
+512 x 512 image a layer, against the photo's own average colour. How it
+draws them is the shader's.
 
 ## Drawing it
 
@@ -142,20 +142,24 @@ other shader can draw a terrain from what it is given:
 
 | Input | What it holds |
 |---|---|
-| `uTexture1` | The ground map (2048 x 1024). Left half: the colour every layer mixes to, times the ground's shade over 1.25 (rgb), and layer 1's share (a). Right half: which way the ground faces, its normal's x and z as 0 to 1 (rg), and layers 2 and 3's shares (b, a). Layer 0 is the rest. Texel i of a half is at i / 1023 of the ground, as a corner's u is. |
-| `uTexture2` | The grain (512 x 512), when the terrain bakes it: each base layer's photo against its own average, a channel each, half way no change. Far off its mipmaps blur it to no change, so the photos' repeats never show as a grid. Past four layers it is the index instead (the weights' size, read texel by texel at the ground's u and v): red the strongest layer's number / 255, green the next's, blue how much of the two is the next. |
-| `uTextureArray` | Past four layers: every layer's grain, an image a layer (512 x 512), in alpha, read by the layer's number. `uTextures` bit 6 says it is there. |
+| `f.data0`, `f.data1` | Each corner's layers, a share each adding up to 1, blended between the corners: layer 0 in `f.data0.x`, layer 3 in `f.data0.w`, layer 4 in `f.data1.x`, up to layer 7. Draw each by its share as you like: a texture of its own, a colour of its own. |
+| `f.albedo` | The colour the corners' layers mix to, with the ground's patches and shade (the vertex colour: what a build without a GPU draws). |
+| `uTexture1` | The shape map (1024 x 1024): which way the ground faces, its normal's x and z as 0 to 1 (rg), how much its crags' hollows darken it, over 1.25 (b), and the layer pick (a): smooth noise in blobs a few metres across, each value as common as any other, to choose one layer by where several lie. Texel i of a side is at i / 1023 of the ground, as a corner's u is. Made from the finest heights, so the ground is lit the same at any level of detail. |
+| `uTextureArray` | Each layer's photo, an image a layer by its number (512 x 512, uncompressed, mipmapped), against the photo's own average colour, halved: 0.5 where it is its average. Twice it times `f.albedo` is the photo with the ground's patches and shade. `uTextures` bit 6 says it is there: a terrain whose layers have no photos has none. |
 | `uTexture3` to `uTexture6` | The Terrain's own Shader textures. |
-| the vertices | The colour every layer mixes to, with its shade: what a build without a shader draws. |
 
-terrain.shader reads the ground map twice and the grain from above, and from
-the side for the layers that ask, so a cliff is not stretched; it lights the
-ground by the scene's lights at its corners, with the strongest light, the
-sun, worked out again at each pixel from the map's finer normal.
-`uParams.x` (the Mesh's **Shader Params** X) is how many units one photo
-spans on the ground, 6 when 0; `uParams.y` is the layers laid from the side
-where the ground is steep: 1 the first, 2 the second, 4 the third, 8 the
-fourth, and so on, added up.
+terrain.shader draws the corners' colour, lit by the scene's lights at its
+corners with the strongest light, the sun, worked out again at each pixel
+from the shape map's normal. With Detail above Low it draws each layer's
+photo where it lies. Laid end to end by their shares, the layers are read
+over a small window round the shape map's layer pick, each weighing as much
+of the window as it covers: one read away from an edge between layers, the
+layers either side blended across it, and layers meet along a wavy edge
+that nowhere jumps. Their colours blend smoothly as the corners have them. Past 140 m it reads none, fading to the corners'
+colours from 40 m, where a photo's repeats would show. `uParams.x` (the Mesh's **Shader
+Params** X) is how many units a photo spans on the ground, 6 when 0. Snow
+settles on it as the scene's weather says, and it is wet where the scene's
+water laps it.
 
 Pieces are drawn nearest first, so the GPU skips the hills hidden behind
 nearer ones. On an Anbernic RG40XX H (Mali-G31, one core) the test scene's
@@ -183,8 +187,8 @@ into a cave is clear.
 The editor bakes a `.terrain` into what a game loads: into the asset cache
 for its own views, and again for each target a build exports. The layers'
 photos are part of what it is baked from, so changing one bakes it again. A
-game reads the baked file (`TerrainAsset.h`): the mesh with all its levels,
-the heights, the ground map and the grain.
+game reads the baked file (`TerrainAsset.h`): the mesh with all its levels
+and its paint, the heights, each corner's paint again and the shape map.
 
 ## How the ground is made
 
@@ -237,10 +241,11 @@ another range of it: nothing is made or sent to the GPU as the camera moves.
 - **Nothing off the screen.** A piece wholly outside the view is not drawn,
   and for a shadow map one outside the light's view; a shadow's detail follows
   the camera's.
-- **Light that does not change with the level.** With the terrain shader, the
-  ground is laid from its ground map and the sun lights it from the map's
-  normal, made from the finest heights, not from the corners drawn. A coarse
-  piece is shaded as the finest is; only its outline differs.
+- **Light that does not change with the level.** With the terrain shader the
+  sun lights the ground from the shape map's normal, made from the finest
+  heights, not from the corners drawn. A coarse piece is lit as the finest
+  is. Its paint is blended between the corners it draws, so paint finer than
+  its cells fades from afar.
 
 In the editor's 1695 x 830 Play view of the test scene (257 corners to a
 side, 147,456 triangles at the finest), 27 of 64 pieces were off the screen,
@@ -259,8 +264,9 @@ map took this long on one core when the ground was made as a scene loaded:
 | 513 | 263,169 | 2.2 s |
 
 The heights, the mesh and its levels are kept in external memory (PSRAM on a
-board). At 257 the mesh is 2.5 MB of corners and 2.4 MB of indices, and the
-textured ground's image 8 MB.
+board). At 257 the mesh is 2.9 MB of corners (44 bytes each, its paint in)
+and 2.4 MB of indices, each corner's paint again 0.8 MB, and the shape map
+4 MB.
 
 ## Tests
 
@@ -272,15 +278,14 @@ corners, each level is coarser and strays further than the one
 before, near pieces are drawn finer than far ones and pieces behind the
 camera not at all, no crack opens round a hole at any level, and `Sample`
 agrees with the corners.
-`tests/TerrainTexturesTests.cpp`: a photo's grain is its brightness against
-its average and its average colour is kept, from any texel format; each base
-layer's grain lands in its own channel; past four layers the index holds
-each texel's two strongest and the array every layer's grain; the ground map
-is the colour every
-layer mixes to, with the base layers' shares; the rules lay the ground, rock
-and snow, more bare earth lays more earth, and a rule's layer past the count
-falls to the ground layer; the `.terrain` file reads back as it was written;
-a baked terrain loads as it was baked, with or without grain; and a hole is
+`tests/TerrainTexturesTests.cpp`: a photo's colour is its average, from any
+texel format, and a missing one is grey; each corner carries its layers, up
+to the eighth, adding up to 255, and the colour they mix to; no weights is
+the first layer; the shape map faces as the ground does; the rules lay the
+ground, rock and snow, more bare earth lays more earth, and a rule's layer
+past the count falls to the ground layer; the `.terrain` file reads back as
+it was written, and one with more than eight layers is not read; a baked
+terrain loads as it was baked; eight layers are told apart; and a hole is
 cut from the ground, keeping its shape at the coarsest level.
 
 ## Water
@@ -297,7 +302,9 @@ whose rules lay sand below a Shore Line has a beach round it.
 | Clear Depth | How deep the eye sees into it, in metres: the ground shows through water shallower than this. Small for murky water, large for a clear lake. |
 | Ripples | How rough the surface is: 0 a still mirror, 1 a breeze's ripples. |
 | Ripple Size | How long a ripple is, in metres. |
-| Mirror Scene | Mirrors the hills, trees and clouds round it, from any angle: the scene is drawn once more for it, small. Off: the sky's colour alone, which costs less. |
+| Reflection | What it reflects. Mirror: the hills, trees and clouds round it, right from any angle; the scene is drawn once more for it, small. Screen: read from the frame already drawn; only what is on the screen. Probe: the scene round the water, drawn small now and then from above its middle, for one read a pixel; what stands near the water does not line up with it exactly. Off: nothing drawn for it, for nothing: a sky painted from the light's colours, a darker band under the far shore, and more of its own deep colour. |
+| Shadows | The shade of clouds and the shadows of hills and trees darken its own colour and foam, and no sun glints in them; what it mirrors keeps its own light. Off costs a third less on a small GPU. |
+| Style | Natural: the bed fades into the deep and it mirrors clearly. Stylized: a soft fade of colour from the shore to the deep, a softer mirror, white ripple streaks, sharp sparkles and a white line of foam along the shore. Both cost the same. |
 
 Over the scene's Terrain it knows how deep it is and what colour its bed
 is, from an image it makes of the ground under it (a texel a cell of the
@@ -308,15 +315,27 @@ itself and is solid; only a film at its very edge is laid over the ground,
 and fades into it. With no Terrain in the scene it is deep everywhere.
 
 It mirrors the scene, more at a grazing angle: the hills, trees and clouds
-round it, and glints towards the strongest directional light. Where the
-display draws through OpenGL the scene is drawn once more for it, small
+round it, and glints towards the strongest directional light. With
+Reflection on Mirror, where the display draws through OpenGL the scene is
+drawn once more for it, small
 (half the frame's size) and turned over in the water's plane (deki-3d's
 `MirrorAt`), so what it mirrors is right from any angle: looking down at
 the water at your feet, the hills' tops are in it though they are off the
 screen. The ground draws into that image with its colour and light alone,
-and nothing laid over the scene (rain, the water's own edge) is in it. With
-Mirror Scene off, and on a board that draws in software, it mirrors the
-sky's colour at the horizon.
+and nothing laid over the scene (rain, the water's own edge) is in it. On a
+small GPU that second drawing can cost as much as the scene itself.
+
+With Reflection on Screen it reads what it reflects from the frame already
+drawn and its depth (deki-3d's `uLastFrame` and `uLastFrameDepth`), as most
+games do: nothing is drawn twice. It follows the mirrored line of sight in
+steps until it passes behind what was drawn, so the hills, the shore and
+the trees sit where they should, and a tree between the eye and the water
+is not reflected. What it meets nothing for is taken to be far off; what
+is off the top of the screen, the sky's colour takes its place. With Reflection Off it
+shows a sky painted from the light's colours, pale at the horizon and
+deeper overhead, with the land round it a darker band under the far shore;
+on a board that draws in software it mirrors the sky's colour at the
+horizon.
 
 Along the shore the ground is wet: the terrain's shader darkens a band of
 it at the water line, and the water's edge laps up the beach and draws
@@ -325,24 +344,18 @@ back.
 ## Detail
 
 The Terrain's **Detail** says how much fine detail the ground is drawn
-with. **Low**: the ground map's colour and light alone, the cheapest.
-**Medium** (the default): the layers' grain too, the photos' fine detail.
-**High**: the grain's relief as well, so the ground's bumps catch the sun
-as bump mapping has them. Each step up reads one more image for every
-pixel of ground, and a program has nothing of the steps above its own.
+with, where its shader is terrain.shader (its `uVariant`). **Low**: the
+layers' colours and the shape map's light alone, the cheapest. **Medium**
+(the default): each layer's photo close by, one read a pixel, two near an
+edge between layers. **High**: each layer's relief as well, so its bumps
+catch the sun as bump mapping has them, for one more read a layer. A
+program has nothing of the steps above its own.
 
 ## Patches and Crags
 
 A terrain's **Patches** (0 to 2) makes the ground's colour patchy: lighter
 and darker tens of metres across, drier and lusher in wider patches, as no
-meadow is one green. **Crags** (0 to 2) gives steep ground the ledges and
-lumps of rock, in the light on it and in its colour, which a mesh of the
-ground is too coarse to have. Both are 1 by default and 0 for none, and
-both are baked into the ground's map, so they cost nothing to draw.
-
-## Height Blend
-
-A terrain's **Height Blend** (0 to 1) makes layers meet by height: where two
-lie, the one whose photo stands higher wins, so rock breaks out of grass
-along a ragged edge rather than a fade. It is baked into the ground, so it
-costs nothing to draw.
+meadow is one green; it is in the corners' colours. **Crags** (0 to 2) gives
+steep ground the ledges and lumps of rock in the light on it, which a mesh
+of the ground is too coarse to have; it is in the shape map. Both are 1 by
+default and 0 for none, and cost nothing to draw.

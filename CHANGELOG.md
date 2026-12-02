@@ -5,7 +5,81 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 
 ## Unreleased
 
+### Added
+- **Reflection, on the Water**: Mirror (as before, the scene drawn once more
+  for it), Screen, Probe, or Off. Probe reads deki-3d's reflection probe:
+  the scene round the water, drawn small now and then, for one read a
+  pixel; the cheapest that still shows the hills and trees. Screen reads what it reflects from the frame
+  already drawn (`LastFrameAt`), as most games do, so nothing is drawn
+  twice: the hills, the far shore and the trees on it come out right, and
+  the sky's colour stands in for what is off the screen. It replaces Mirror
+  Scene: a scene that had it off needs Reflection set to Off. On the RG40XX
+  H the lake valley's mirror image cost as much as 24 ms a frame. Screen
+  follows the mirrored line of sight in steps against the frame's depth,
+  as games do, so what it reflects sits where it should from any height,
+  and what stands between the eye and the water is not reflected; where it
+  meets nothing it takes what is far off, and the sky's colour off the top.
+  Four steps, and none where the water mirrors little (looking down at it
+  near the eye): standing over the lake on the RG40XX H went from 19 to 29
+  fps.
+- **Off looks like a lake**: with Reflection Off the water shows a sky
+  painted from the light's colours, pale at the horizon and deeper
+  overhead, warmer towards the sun, a darker band of the land under the
+  far shore whose edge the ripples bend, and more of its own deep colour.
+  Nothing more is drawn for it, so it costs what Off cost before.
+- **Style, on the Water**: Natural (as it was, and the default) or
+  Stylized, a painted look: a soft fade of colour from a pale turquoise
+  shore to the deep, the bed showing only in the first, a softer mirror,
+  white streaks along the ripples, sharp sparkles, and a solid line of foam
+  at the shore with a thinner one lapping outside it. The same image reads
+  as Natural, so the same cost.
+
+- **Shadows, on the Water**: the shade of clouds and the shadows of hills
+  and trees now darken its own colour and foam, and no sun glints in them;
+  what it mirrors keeps its own light. On by default; off spares the
+  shadow reads, about a third of its cost on the RG40XX H as measured
+  before.
+
+### Fixed
+- **No sun in the water behind a hill**: the sun's glint showed where the
+  mirrored line of sight met the sun even when the mirror showed a hill
+  there. It now shows only where the mirror shows the sky.
+
 ### Changed
+- **The ground is drawn after what stands on it** (deki-3d's ground meshes),
+  so its pixels hidden by grass and trees are not shaded.
+- **Each layer's photo on the ground again**: the terrain hands the shader
+  every layer's photo, as it is, in one array (`uTextureArray`, 512 x 512 a
+  layer, against the photo's own average colour), and terrain.shader draws
+  them. Laid end to end by their shares, the layers are read over a small
+  window round a smooth noise baked into the shape map's alpha (the layer
+  pick), each weighing as much of the window as it covers: one photo away
+  from an edge, the layers either side blended across it, and layers meet
+  along a wavy edge. Nothing jumps, so no edge is hard. The relief (Detail
+  High) is each layer's own, blended the same way; the blended photo
+  against one layer's read a step away showed a bright band along every
+  edge. The mip level is worked out once, outside any branch. With Detail
+  Low, or past 140 m, it reads none. Where one layer fills the window, as
+  over most of the ground, it reads that layer at once. On the RG40XX H in
+  the lake valley's start view, frames come 38 to 39.5 ms apart on average
+  with Detail High and 37.5 with Medium, against 33.2 with Low (held at 30
+  a second); the ground's draws take 22 ms of GPU time at High, 20.5 at
+  Medium and 16 at Low. Baked terrains are made again (format 10).
+- **Layers on the corners, no grain baked**: each corner of the mesh
+  carries its layers, a byte each (deki-3d's `VertexPNTCD`, a shader's
+  `f.data0` and `f.data1`), and the colour they mix to. The terrain bakes
+  no photo's detail: no grain, no layer index, no grain array, and no
+  Height Blend, which read the photos. What a layer looks like close by is
+  the Mesh's shader's. The ground map is now the shape map (1024 a side):
+  the normal and the crags' hollows, so the light stays the same at any
+  level of detail. Up to eight layers, where it was 64; a source with more
+  is not read. Bake Grain and Height Blend are gone from the Inspector and
+  `terrain_create`. terrain.shader draws the corners' colour lit by the
+  shape map, with Shader Texture 3 as an optional detail texture over every
+  layer (Detail Medium and High). The lake valley's baked file loses the
+  grain array, the index and half the map. Baked terrains are made again
+  (format 9). The squares where layers met (a texel of the index read
+  texel by texel) are gone with the index.
 - **Detail, on the Terrain**: how much of the ground's fine detail its
   shader draws. Low: the ground map's colour and light alone. Medium (as
   it was, and the default): the layers' grain too. High: the grain's

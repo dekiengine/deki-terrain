@@ -28,9 +28,9 @@ struct SourceHeader
     float height = 0.0f;
     int32_t layerCount = 0;
     int32_t weightSide = 0;
-    uint8_t bakeGrain = 1;
-    uint8_t heightBlend = 0;  // of 255; 0 in a file from before it
-    uint8_t photoSpan = 0;    // quarter metres; 0 in a file from before it: 6 m
+    // Once whether to bake the grain, the height blend and how far a photo
+    // spans: read no more, as the terrain bakes no grain.
+    uint8_t retired[3] = { 1, 0, 0 };
     uint8_t padding = 0;
     // The generator.
     int32_t seed = 0;
@@ -190,9 +190,6 @@ bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
     h.height = source.height;
     h.layerCount = source.LayerCount();
     h.weightSide = source.weightSide;
-    h.bakeGrain = source.bakeGrain ? 1 : 0;
-    h.heightBlend = static_cast<uint8_t>(std::lround(std::clamp(source.heightBlend, 0.0f, 1.0f) * 255.0f));
-    h.photoSpan = static_cast<uint8_t>(std::lround(std::clamp(source.photoSpan * 4.0f, 1.0f, 255.0f)));
     h.patches = static_cast<uint8_t>(std::lround(std::clamp(source.patches, 0.0f, 2.0f) * 100.0f) + 1);
     h.crags = static_cast<uint8_t>(std::lround(std::clamp(source.crags, 0.0f, 2.0f) * 100.0f) + 1);
     const TerrainSpec& g = source.generator;
@@ -262,8 +259,12 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
         error = "a terrain file of a version this editor does not read";
         return false;
     }
-    if (h.resolution != ChunkedResolution(h.resolution) || h.layerCount < 1 || h.layerCount > kMaxTerrainLayers ||
-        h.weightSide < 2 || h.weightSide > 4096)
+    if (h.layerCount > kMaxTerrainLayers)
+    {
+        error = "a terrain file with more layers than " + std::to_string(kMaxTerrainLayers);
+        return false;
+    }
+    if (h.resolution != ChunkedResolution(h.resolution) || h.layerCount < 1 || h.weightSide < 2 || h.weightSide > 4096)
     {
         error = "a terrain file with sizes out of range";
         return false;
@@ -288,9 +289,6 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
     s.size = h.size;
     s.height = h.height;
     s.weightSide = h.weightSide;
-    s.bakeGrain = h.bakeGrain != 0;
-    s.heightBlend = static_cast<float>(h.heightBlend) / 255.0f;
-    s.photoSpan = h.photoSpan > 0 ? static_cast<float>(h.photoSpan) / 4.0f : 6.0f;
     s.patches = h.patches > 0 ? static_cast<float>(h.patches - 1) / 100.0f : 1.0f;
     s.crags = h.crags > 0 ? static_cast<float>(h.crags - 1) / 100.0f : 1.0f;
     s.generator.seed = h.seed;
@@ -415,48 +413,30 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
         return false;
     }
     const int32_t layers = source.LayerCount();
-    std::vector<GroundPhoto> made(static_cast<size_t>(layers));
-    float averages[kMaxTerrainLayers][3] = {};
+    // Each layer's colour, its photo's average.
+    float colours[kMaxTerrainLayers][3] = {};
     for (int32_t i = 0; i < layers; ++i)
     {
-        if (photos && photos[i].Valid())
-        {
-            BuildGroundPhoto(photos[i], made[static_cast<size_t>(i)]);
-        }
-        for (int ch = 0; ch < 3; ++ch)
-        {
-            averages[i][ch] = made[static_cast<size_t>(i)].average[ch];
-        }
+        AverageColour(photos ? photos[i] : GroundImage{}, colours[i]);
     }
-    GroundMapSpec spec;
+    GroundSpec spec;
     spec.surface = mesh.surface.Data();
     spec.surfaceResolution = mesh.resolution;
     spec.weights = source.weights.data();
     spec.weightSide = source.weightSide;
     spec.layerCount = layers;
-    spec.average = averages;
-    spec.heightBlend = source.heightBlend;
-    spec.photos = made.data();
+    spec.colours = colours;
     spec.size = source.size;
-    spec.photoSpan = source.photoSpan;
     spec.patches = source.patches;
     spec.crags = source.crags;
     // The heights, for steep ground's crags: a corner each, as the mesh's are.
     spec.heights = heights.resolution == mesh.resolution ? heights.heights.Data() : nullptr;
-    Deki::Buffer<uint8_t> map;
-    Deki::Buffer<uint8_t> grain;
-    // The grain: with the base layers alone one image, a layer a channel;
-    // past them an index and an array, a layer an image.
-    const bool many = layers > kBaseLayers;
-    Deki::Buffer<uint8_t> index;
-    Deki::Buffer<uint8_t> grainArray;
-    if (!BuildGroundMap(spec, map) || (source.bakeGrain && !many && !BuildGroundGrain(made.data(), layers, grain)) ||
-        (source.bakeGrain && many &&
-         (!BuildLayerIndex(spec, index) || !BuildGrainArray(made.data(), layers, grainArray))))
+    Deki::Buffer<uint8_t> shape;
+    Deki::Buffer<TerrainCorner> corners;
+    if (!BuildShapeMap(spec, shape) || !PaintTerrainMesh(spec, mesh, &corners))
     {
         return false;
     }
-    ColourTerrainMesh(spec, mesh);
 
     // The holes: as coverage for the alpha test, and the pieces they touch.
     const int side = source.weightSide;
@@ -500,14 +480,22 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
     {
         return false;
     }
-    out.Adopt(std::move(mesh), std::move(heights), source.height, layers, std::move(map), std::move(grain));
-    if (source.bakeGrain && many)
-    {
-        out.AdoptLayers(std::move(index), source.weightSide, std::move(grainArray));
-    }
+    out.Adopt(std::move(mesh), std::move(heights), source.height, layers, std::move(corners), std::move(shape));
     if (anyHole)
     {
         out.AdoptHoles(std::move(coverage), side);
+    }
+    // Each layer's photo, for the shader to draw it by; none when no layer
+    // has one.
+    bool anyPhoto = false;
+    for (int32_t i = 0; photos && i < layers; ++i)
+    {
+        anyPhoto = anyPhoto || photos[i].Valid();
+    }
+    Deki::Buffer<uint8_t> layerTextures;
+    if (anyPhoto && BuildLayerTextures(photos, layers, layerTextures))
+    {
+        out.AdoptLayerTextures(std::move(layerTextures), layers);
     }
     // The masks with something painted on them.
     std::vector<const char*> names;

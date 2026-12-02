@@ -16,6 +16,22 @@
 namespace DekiTerrain
 {
 
+/// How the water looks.
+enum class WaterStyle : uint8_t
+{
+    Natural = 0,   // as light and depth make it: the bed fading into the deep, a clear mirror
+    Stylized = 1,  // painted: a soft fade of colour by depth, a softer mirror, white ripple streaks and foam lines
+};
+
+/// What the water reflects.
+enum class WaterReflection : uint8_t
+{
+    Mirror = 0,  // the scene drawn once more for it, as a level mirror shows it: right from any angle
+    Screen = 1,  // read from the frame already drawn: no second drawing, only what is on the screen
+    Off = 2,     // nothing drawn for it: a painted sky and a darker band under the far shore
+    Probe = 3,   // the scene round the water, drawn small now and then: one read a pixel, from any angle
+};
+
 /// A sheet of water: a lake, a pond, the sea. It lies level at its object's
 /// height, Size across, centred on it; put it where the ground dips below it
 /// and the ground makes its shore. Put it on an object with a Mesh.
@@ -27,7 +43,7 @@ namespace DekiTerrain
 /// own colour in the deep, and a faint line of foam where it laps the shore.
 /// It draws the bed under it itself and is solid; only a film at its very
 /// edge is laid over the ground. It takes the scene's light and haze as any
-/// lit mesh does; no shadow falls on it. A board drawing in software draws
+/// lit mesh does, darker in the shade of clouds and in shadow. A board drawing in software draws
 /// it as a flat sheet of its colour.
 DEKI_CATEGORY("3D")
 DEKI_DISPLAY_NAME("Water")
@@ -68,10 +84,27 @@ public:
     DEKI_EXPORT
     float rippleSize = 3.0f;
 
-    DEKI_TOOLTIP("Mirrors the hills, trees and clouds round it, from any angle: the scene is drawn once more for "
-                 "it, small. Off: the sky's colour alone, which costs less.")
+    DEKI_TOOLTIP("What it reflects. Mirror: the hills, trees and clouds round it, right from any angle; the scene "
+                 "is drawn once more for it, small, which on a small GPU can cost as much as the scene. Screen: "
+                 "read from the frame already drawn, as most games do, for next to nothing: only what is on the "
+                 "screen, the sky's colour where nothing is, and what stands right at the water a little off. "
+                 "Off: nothing drawn for it, for nothing: a painted sky, a darker band under the far shore and more of "
+                 "its own deep colour. Probe: the scene round the water, drawn small now and then from "
+                 "above its middle, for one read a pixel: the cheapest, from any angle, though what stands near the "
+                 "water does not line up with it exactly and the trees do not sway in it.")
     DEKI_EXPORT
-    bool mirrorScene = true;
+    WaterReflection reflection = WaterReflection::Mirror;
+
+    DEKI_TOOLTIP("The shade of clouds and the shadows of hills and trees darken its own colour and foam, and no "
+                 "sun glints in them; what it mirrors keeps its own light. Off costs a third less on a small GPU.")
+    DEKI_EXPORT
+    bool shadows = true;
+
+    DEKI_TOOLTIP("How it looks. Natural: the bed fades into the deep and it mirrors clearly. Stylized: a soft fade "
+                 "of colour from the shore to the deep, a softer mirror, white streaks on the ripples, sharp "
+                 "sparkles and a white line of foam along the shore, as in a painted game. Both cost the same.")
+    DEKI_EXPORT
+    WaterStyle style = WaterStyle::Natural;
 
     DEKI_TOOLTIP("The shader that draws it: this package's shaders/water.shader, or your own copy.")
     DEKI_EXPORT

@@ -5,16 +5,16 @@
 //
 //   the mesh       its corners, its pieces at every level of detail, their
 //                  bounds and how far each level strays (TerrainMesh), holes
-//                  left out
+//                  left out; each corner with its layers, a byte each, and
+//                  the colour they mix to (TerrainTextures.h's
+//                  PaintTerrainMesh)
 //   the heights    for HeightAt, 0 to 65535 for 0 to the terrain's height
-//   the ground map the colour its layers mix to with its shade, which way it
-//                  faces, and the base layers' shares (TerrainTextures.h)
-//   the grain      the base layers' photos against their averages, when the
-//                  terrain bakes it
-//   past the base  with more than four layers, the grain as an index (each
-//                  texel's two strongest layers) and an array, a layer an
-//                  image (TerrainTextures.h's BuildLayerIndex and
-//                  BuildGrainArray), in place of the grain
+//   the corners    each corner's paint again, row by row (TerrainCorner), for
+//                  LayersAt and ColourAt: the mesh's are piece by piece
+//   the shape map  which way the ground faces and its shade, finer than the
+//                  mesh far off has them (TerrainTextures.h's BuildShapeMap)
+//   the layer textures  each layer's photo against its average, an array a
+//                  shader reads a layer by its number (BuildLayerTextures)
 //   the holes      where the ground is open, as coverage (ALPHA8: 0 open),
 //                  when it has any; pieces holding part of a hole say so
 //                  (TerrainChunk::holeEdge), to draw them alpha tested
@@ -27,8 +27,8 @@
 // what is baked for drawing, so they cost a game no more memory.
 //
 // What a shader makes of them is the shader's: the terrain hands them over
-// (TerrainComponent), terrain.shader is one way to draw them. The images are
-// RGBA8888, or ETC2 with their mipmaps where the target's GPU reads it, as
+// (TerrainComponent), terrain.shader is one way to draw them. The shape map
+// is RGBA8888, or ETC2 with its mipmaps where the target's GPU reads it, as
 // the editor's export chose.
 
 #include "DekiTerrainAPI.h"
@@ -45,9 +45,10 @@
 namespace DekiTerrain
 {
 
-// 8: masks; 7: patches in the ground map; 6: grain against the brightness round it; 5: no skirts; 4: pieces own their
-// corners; 3: past four layers; 2: the hole mask, pieces' holeEdge
-constexpr uint32_t kTerrainAssetVersion = 8;
+// 10: the layer textures; 9: layers on the corners, a shape map, no grain; 8: masks; 7: patches in the ground
+// map; 6: grain against the brightness round it; 5: no skirts; 4: pieces own their corners; 3: past four layers;
+// 2: the hole mask, pieces' holeEdge
+constexpr uint32_t kTerrainAssetVersion = 10;
 
 /// One image of a baked terrain, as it is stored.
 struct TerrainImageHeader
@@ -78,11 +79,11 @@ struct TerrainAssetHeader
     uint32_t vertexCount = 0;
     uint32_t indexCount = 0;
     uint32_t chunkCount = 0;
-    TerrainImageHeader map;
-    TerrainImageHeader grain;  // empty when the terrain bakes none
+    TerrainImageHeader shape;  // the shape map
     TerrainImageHeader holes;  // empty when the ground has none
-    TerrainImageHeader index;  // past four layers: each texel's two strongest
-    TerrainImageHeader grainArray;  // past four layers: a layer's grain an image, layerCount of them
+    // The layer textures: layerCount images of `width` a side, one below
+    // the other; empty when there are none.
+    TerrainImageHeader layers;
     // The masks: their names, kMaskNameChars each, then maskSide x maskSide
     // bytes each.
     int32_t maskCount = 0;
@@ -101,17 +102,18 @@ public:
     bool LoadFromMemory(const uint8_t* data, size_t size);
     bool LoadFromFile(const char* path);
 
-    /// Takes the parts the editor baked: the mesh with its colours, the
-    /// heights, and images as BuildGroundMap and BuildGroundGrain make them,
-    /// RGBA8888; `grain` empty for none.
+    /// Takes the parts the editor baked: the mesh with its paint, the
+    /// heights, each corner's paint row by row and the shape map, as
+    /// PaintTerrainMesh and BuildShapeMap make them.
     void Adopt(TerrainMesh&& mesh, TerrainHeights&& heights, float height, int32_t layerCount,
-               Deki::Buffer<uint8_t>&& map, Deki::Buffer<uint8_t>&& grain);
+               Deki::Buffer<TerrainCorner>&& corners, Deki::Buffer<uint8_t>&& shape);
     /// Takes the ground's coverage, `side` a side, a byte a texel, 0 where
     /// it is open (ALPHA8).
     void AdoptHoles(Deki::Buffer<uint8_t>&& coverage, int32_t side);
-    /// Takes the grain past four layers: BuildLayerIndex's index, `side` a
-    /// side, and BuildGrainArray's images, one a layer.
-    void AdoptLayers(Deki::Buffer<uint8_t>&& index, int32_t side, Deki::Buffer<uint8_t>&& grainArray);
+    /// Takes the layer textures: `count` RGBA8888 images of
+    /// kLayerTextureSide a side, one below the other, as BuildLayerTextures
+    /// makes them.
+    void AdoptLayerTextures(Deki::Buffer<uint8_t>&& pixels, int32_t count);
     /// Takes the masks: `count` names, and each one's `side` x `side` bytes
     /// one after the other in `values`. Texel i of a side is at
     /// i / (side - 1) of the ground.
@@ -131,26 +133,25 @@ public:
     int32_t LayerCount() const { return m_LayerCount; }
 
     /// The images as the GPU takes them; Valid() is false for a missing one.
-    const Deki3D::Texture3D& Map() const { return m_MapTexture; }
-    const Deki3D::Texture3D& Grain() const { return m_GrainTexture; }
+    const Deki3D::Texture3D& ShapeMap() const { return m_ShapeTexture; }
     const Deki3D::Texture3D& Holes() const { return m_HolesTexture; }
-    /// Past four layers; invalid with four or fewer.
-    const Deki3D::Texture3D& LayerIndex() const { return m_IndexTexture; }
-    const Deki3D::Texture3D& GrainArray() const { return m_GrainArrayTexture; }
+    /// Each layer's photo, an image a layer (Texture3D::layers), for a
+    /// shader's uTextureArray.
+    const Deki3D::Texture3D& LayerTextures() const { return m_LayersTexture; }
 
     // What lies at (x, z) of the ground, in its own space: the middle of
     // the ground is (0, 0). A place off the ground is read at its edge.
 
     /// Which way the ground faces, a unit long: straight up on the level.
     Deki::Vector3 NormalAt(float x, float z) const;
-    /// The ground's colour as it is drawn before the scene's light: its
-    /// layers mixed, with its patches and its own shade; 0 to 1 a channel.
-    /// False, and mid grey, for a terrain whose map cannot be read.
+    /// The ground's colour as its corners have it, before the scene's light:
+    /// its layers mixed, with its patches and its own shade; 0 to 1 a
+    /// channel, read between the corners. False, and mid grey, for a terrain
+    /// without its corners' paint.
     bool ColourAt(float x, float z, float rgb[3]) const;
-    /// How much of each layer lies there, as it is drawn: `count` shares
-    /// adding up to 1, layer 0 first; those past the terrain's layers are 0.
-    /// Past four layers, without the grain baked, only the first four are
-    /// told apart: the rest count as layer 0.
+    /// How much of each layer lies there, as its corners have it, read
+    /// between them: `count` shares adding up to 1, layer 0 first; those
+    /// past the terrain's layers are 0.
     void LayersAt(float x, float z, float* shares, int32_t count) const;
 
     int32_t MaskCount() const { return m_MaskCount; }
@@ -172,35 +173,27 @@ private:
     };
 
     bool Fail(const char* why);
-    static bool CopyImage(const Image& from, Image& to);
     void Clear();
     void MakeTextures();
-    /// Texel (x, y) of the ground map, whichever way it is stored. False for
-    /// a format that is not read here.
-    bool MapTexel(int32_t x, int32_t y, uint8_t rgba[4]) const;
+    /// The four corners round (x, z) of the ground, nearest first along x then
+    /// z, and how far between them it is. False without the corners' paint.
+    bool CornersAt(float x, float z, const TerrainCorner* around[4], float& fx, float& fz) const;
 
     TerrainMesh m_Mesh;
     TerrainHeights m_Heights;
     float m_Height = 0.0f;
     int32_t m_LayerCount = 0;
-    Image m_Map;
-    Image m_Grain;
+    Deki::Buffer<TerrainCorner> m_Corners;  // resolution x resolution, row by row
+    Image m_Shape;
     Image m_Holes;
-    Image m_Index;
-    Image m_GrainArray;
-    Deki3D::Texture3D m_MapTexture;
-    Deki3D::Texture3D m_GrainTexture;
+    Image m_Layers;
+    Deki3D::Texture3D m_ShapeTexture;
     Deki3D::Texture3D m_HolesTexture;
-    Deki3D::Texture3D m_IndexTexture;
-    Deki3D::Texture3D m_GrainArrayTexture;
+    Deki3D::Texture3D m_LayersTexture;
     char m_MaskNames[kMaxTerrainMasks][kMaskNameChars] = {};
     Deki::Buffer<uint8_t> m_Masks;  // m_MaskCount of m_MaskSide a side
     int32_t m_MaskCount = 0;
     int32_t m_MaskSide = 0;
-    // The blocks of a compressed map decoded last, one a half of it: places
-    // are asked for side by side.
-    mutable size_t m_Block[2] = { static_cast<size_t>(-1), static_cast<size_t>(-1) };
-    mutable uint8_t m_BlockTexels[2][64] = {};
     uint32_t m_Revision = 0;
 };
 
