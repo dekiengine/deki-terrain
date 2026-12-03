@@ -212,11 +212,11 @@ float4 Shade(Fragment f)
         // (terrain.shader's wet shore).
         const half3 lit = bed.rgb * (half(0.68) + lines * rough * half(0.7));
         // The water's colour: pale over the sand, its own in the deep.
-        const half3 pale = own * half(0.35) + half3(0.10, 0.36, 0.34);
+        const half3 pale = own * half(0.35) + half3(0.10h, 0.36h, 0.34h);
         under = lerp(lerp(pale, own, down), lit, through);
         if (stylized)
         {
-            const half3 shore = half3(0.52, 0.80, 0.76);
+            const half3 shore = half3(0.52h, 0.80h, 0.76h);
             const half3 mid = lerp(own, shore, half(0.45));
             // A soft fade from the shore's colour into the deep's, no bands.
             const half outer = smoothstep(half(0.0), half(0.45), down);
@@ -330,7 +330,7 @@ float4 Shade(Fragment f)
         half clear = half(1.0) - bank;
         if (mirrors || screen || probe)
         {
-            const half3 kLuma = half3(0.2126, 0.7152, 0.0722);
+            const half3 kLuma = half3(0.2126h, 0.7152h, 0.0722h);
             clear = saturate((dot(sky, kLuma) / max(dot(haze, kLuma), half(0.001)) - half(0.55)) * half(4.0));
         }
         const half glint = turned2 * turned2 * turned2;

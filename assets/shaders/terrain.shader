@@ -81,7 +81,7 @@ half3 GroundLight(Fragment f, half3 n, half relief)
 
 half Brightness(half3 c)
 {
-    return dot(c, half3(0.299, 0.587, 0.114));
+    return dot(c, half3(0.299h, 0.587h, 0.114h));
 }
 
 // The mip level the photos are read at, where `laid` is: a little finer
@@ -136,7 +136,7 @@ LayerWeights WeighLayers(half4 low, half4 high, half pick)
     LayerWeights weights;
     const half unit = half(1.0) / max(after - before, half(0.001));
     weights.low = max(min(lowRun, after) - max(lowStart, before), half(0.0)) * unit;
-    weights.high = half4(0.0, 0.0, 0.0, 0.0);
+    weights.high = half4(0.0h, 0.0h, 0.0h, 0.0h);
     // Layers 4 to 7 only where they lie: most terrains have fewer.
     if (highRun.w > lowRun.w)
     {
@@ -190,7 +190,7 @@ float4 Shade(Fragment f)
 
     // The layers' photo, half way (its average, no change) where there is
     // none, and its relief (Detail High).
-    half3 photo = half3(0.5, 0.5, 0.5);
+    half3 photo = half3(0.5h, 0.5h, 0.5h);
     half relief = half(0.0);
     const float3 world = f.position;
     const float away = length(uEye - world);
@@ -202,15 +202,15 @@ float4 Shade(Fragment f)
         const LayerWeights weights = WeighLayers(f.data0, f.data1, shape.a);
         const float2 there = laid + -uLightDirection[0].xz * (kBumpReach / span);
         const bool bumps = uVariant == 2;
-        photo = half3(0.0, 0.0, 0.0);
+        photo = half3(0.0h, 0.0h, 0.0h);
         const half4 most = max(weights.low, weights.high);
         // In half a weight of 1 can come out a little under it.
         if (max(max(most.x, most.y), max(most.z, most.w)) > half(0.99))
         {
             // Most of the ground: one layer fills the window. Which one, as
             // its weight is 1 and the others 0.
-            const half layer = dot(weights.low, half4(0.0, 1.0, 2.0, 3.0)) +
-                               dot(weights.high, half4(4.0, 5.0, 6.0, 7.0));
+            const half layer = dot(weights.low, half4(0.0h, 1.0h, 2.0h, 3.0h)) +
+                               dot(weights.high, half4(4.0h, 5.0h, 6.0h, 7.0h));
             AddLayer(half(1.0), float(round(layer)), laid, there, level, bumps, photo, relief);
         }
         else
@@ -226,7 +226,7 @@ float4 Shade(Fragment f)
         }
         // Far off it fades to the layers' colours alone.
         const half far = half(smoothstep(kDetailNear, kDetailFar, away));
-        photo = lerp(photo, half3(0.5, 0.5, 0.5), far);
+        photo = lerp(photo, half3(0.5h, 0.5h, 0.5h), far);
         relief *= half(kBump) * (half(1.0) - far);
     }
 
