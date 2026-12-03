@@ -1,6 +1,7 @@
 #include "WaterComponent.h"
 
 #include "TerrainComponent.h"
+#include "WaterGrid.h"
 
 #include "deki-3d/Mesh3DBackend.h"  // NextRevision
 #include "deki-3d/MeshComponent.h"
@@ -17,7 +18,8 @@ namespace DekiTerrain
 {
 namespace
 {
-// Cells to a side of the sheet.
+// Cells to a side of the sheet with no Terrain under it, and the most to a
+// side of the ground (WaterGrid.h).
 constexpr int kCells = 128;
 // Its three parts, each a material: the film at the water's edge, the
 // shallows, and the deep.
@@ -27,7 +29,7 @@ constexpr uint16_t kDeep = 2;
 constexpr int kParts = 3;
 // How deep the film at the edge goes, in metres: water.shader fades the
 // water in over it.
-constexpr float kFilm = 0.3f;
+constexpr float kFilm = 0.18f;
 // The deepest the bed's image tells apart, in metres, and its most texels to a side.
 constexpr float kDeepest = 16.0f;
 // The ripples' image: its side, a power of two.
@@ -126,18 +128,12 @@ void WaterComponent::Build(float across)
 
 bool WaterComponent::BuildParts(float solidFrom)
 {
-    constexpr int kCorners = kCells + 1;
     m_Mesh.vertexCount = 0;
     m_Mesh.indexCount = 0;
     for (Deki3D::Submesh3D& part : m_Parts)
     {
         part.firstIndex = 0;
         part.indexCount = 0;
-    }
-    if (!m_CellPart.Allocate(static_cast<size_t>(kCells) * kCells, Deki::Memory::External) ||
-        !m_CornerAt.Allocate(static_cast<size_t>(kCorners) * kCorners, Deki::Memory::External))
-    {
-        return false;
     }
     const float across = m_Built;
     const float half = across * 0.5f;
@@ -158,144 +154,194 @@ bool WaterComponent::BuildParts(float solidFrom)
             v = z / across + 0.5f;
         }
     };
-    // Which part each cell of the sheet is: none where the ground stands
-    // above the water all over it, the film where the water is that shallow
-    // anywhere in it, the deep where nothing of the bed shows anywhere in
-    // it, the shallows otherwise. With no image of the depth, and off the
-    // ground's edge, deep.
+    if (!m_Lines.Allocate(static_cast<size_t>(kMostWaterLines) * 2, Deki::Memory::External))
+    {
+        return false;
+    }
+    float* xs = m_Lines.Data();
+    float* zs = xs + kMostWaterLines;
     const int side = known ? static_cast<int>(m_Bed.width) : 0;
     const auto rootOf = [](float depth)
     { return static_cast<uint8_t>(std::min(std::sqrt(std::max(depth, 0.0f) / kDeepest), 1.0f) * 255.0f); };
     const uint8_t solidRoot = rootOf(solidFrom);
     const uint8_t filmRoot = static_cast<uint8_t>(std::min(rootOf(kFilm) + 1, 255));
-    const auto partOf = [&](int x, int z)
+    // Over the ground, a cell about two texels of the bed, so the film along
+    // the shore is no wider than the shore (WaterGrid.h); off it, cells
+    // doubling to the sheet's edges. Fewer over the ground while the corners
+    // would not fit 16-bit indices.
+    for (int fine = known ? std::min(side / 2, kCells) : kCells;; fine /= 2)
     {
-        if (!known)
+        const float groundHalf = m_GroundSize * 0.5f;
+        const int nx = known ? WaterGridLines(-half, half, -groundHalf - m_GroundX, groundHalf - m_GroundX, fine, xs,
+                                              kMostWaterLines)
+                             : WaterGridLines(-half, half, -half, half, fine, xs, kMostWaterLines);
+        const int nz = known ? WaterGridLines(-half, half, -groundHalf - m_GroundZ, groundHalf - m_GroundZ, fine, zs,
+                                              kMostWaterLines)
+                             : WaterGridLines(-half, half, -half, half, fine, zs, kMostWaterLines);
+        if (nx < 2 || nz < 2)
         {
-            return static_cast<int>(kDeep);
+            return false;
         }
-        float u0, v0, u1, v1;
-        onGround(static_cast<float>(x) / kCells * across - half, static_cast<float>(z) / kCells * across - half, u0,
-                 v0);
-        onGround(static_cast<float>(x + 1) / kCells * across - half, static_cast<float>(z + 1) / kCells * across - half,
-                 u1, v1);
-        if (u1 <= 0.0f || v1 <= 0.0f || u0 >= 1.0f || v0 >= 1.0f)
+        const int cellsX = nx - 1;
+        const int cellsZ = nz - 1;
+        if (!m_CellPart.Allocate(static_cast<size_t>(cellsX) * cellsZ, Deki::Memory::External) ||
+            !m_CornerAt.Allocate(static_cast<size_t>(nx) * nz, Deki::Memory::External))
         {
-            return static_cast<int>(kDeep);
+            return false;
         }
-        // The cell's texels, and the ones round them: the image is read between them.
-        const int x0 = std::min(std::max(static_cast<int>(std::floor(u0 * side - 0.5f)), 0), side - 1);
-        const int z0 = std::min(std::max(static_cast<int>(std::floor(v0 * side - 0.5f)), 0), side - 1);
-        const int x1 = std::min(std::max(static_cast<int>(std::floor(u1 * side - 0.5f)) + 1, 0), side - 1);
-        const int z1 = std::min(std::max(static_cast<int>(std::floor(v1 * side - 0.5f)) + 1, 0), side - 1);
-        uint8_t least = 255;
-        uint8_t most = 0;
-        for (int tz = z0; tz <= z1; ++tz)
+        // Which part each cell of the sheet is: none where the ground stands
+        // above the water all over it, the film where the water is that
+        // shallow anywhere in it, the deep where nothing of the bed shows
+        // anywhere in it, the shallows otherwise. With no image of the depth,
+        // and off the ground's edge, deep.
+        const auto partOf = [&](int x, int z)
         {
-            // How deep, in each texel's alpha.
-            const uint8_t* row = m_BedPixels.Data() + static_cast<size_t>(tz) * side * 4 + 3;
-            for (int tx = x0; tx <= x1; ++tx)
+            if (!known)
             {
-                least = std::min(least, row[tx * 4]);
-                most = std::max(most, row[tx * 4]);
+                return static_cast<int>(kDeep);
+            }
+            float u0, v0, u1, v1;
+            onGround(xs[x], zs[z], u0, v0);
+            onGround(xs[x + 1], zs[z + 1], u1, v1);
+            if (u1 <= 0.0f || v1 <= 0.0f || u0 >= 1.0f || v0 >= 1.0f)
+            {
+                return static_cast<int>(kDeep);
+            }
+            // The cell's texels, and the ones round them: the image is read between them.
+            const int x0 = std::min(std::max(static_cast<int>(std::floor(u0 * side - 0.5f)), 0), side - 1);
+            const int z0 = std::min(std::max(static_cast<int>(std::floor(v0 * side - 0.5f)), 0), side - 1);
+            const int x1 = std::min(std::max(static_cast<int>(std::floor(u1 * side - 0.5f)) + 1, 0), side - 1);
+            const int z1 = std::min(std::max(static_cast<int>(std::floor(v1 * side - 0.5f)) + 1, 0), side - 1);
+            uint8_t least = 255;
+            uint8_t most = 0;
+            for (int tz = z0; tz <= z1; ++tz)
+            {
+                // How deep, in each texel's alpha.
+                const uint8_t* row = m_BedPixels.Data() + static_cast<size_t>(tz) * side * 4 + 3;
+                for (int tx = x0; tx <= x1; ++tx)
+                {
+                    least = std::min(least, row[tx * 4]);
+                    most = std::max(most, row[tx * 4]);
+                }
+            }
+            if (most == 0)
+            {
+                return -1;
+            }
+            return static_cast<int>(least <= filmRoot ? kShore : (least <= solidRoot ? kShallow : kDeep));
+        };
+        uint32_t drawn = 0;
+        for (int z = 0; z < cellsZ; ++z)
+        {
+            for (int x = 0; x < cellsX; ++x)
+            {
+                const int part = partOf(x, z);
+                m_CellPart[static_cast<size_t>(z) * cellsX + x] = static_cast<int8_t>(part);
+                drawn += part >= 0 ? 1u : 0u;
             }
         }
-        if (most == 0)
+        if (drawn == 0)
         {
-            return -1;
+            return true;
         }
-        return static_cast<int>(least <= filmRoot ? kShore : (least <= solidRoot ? kShallow : kDeep));
-    };
-    uint32_t cells[kParts] = {};
-    for (int z = 0; z < kCells; ++z)
-    {
-        for (int x = 0; x < kCells; ++x)
+        // Each part's corners side by side, and only the ones it uses: a GPU
+        // works on every vertex between the lowest and the highest a draw
+        // names, and most of a sheet laid across a valley is over dry land. A
+        // corner where parts meet is in each.
+        constexpr uint16_t kNone = 0xFFFF;
+        constexpr uint16_t kUsed = 0;
+        uint32_t room = 0;
+        for (int part = 0; part < kParts; ++part)
         {
-            const int part = partOf(x, z);
-            m_CellPart[static_cast<size_t>(z) * kCells + x] = static_cast<int8_t>(part);
-            if (part >= 0)
+            for (size_t i = 0; i < m_CornerAt.Count(); ++i)
             {
-                ++cells[part];
+                m_CornerAt[i] = kNone;
+            }
+            for (int z = 0; z < cellsZ; ++z)
+            {
+                for (int x = 0; x < cellsX; ++x)
+                {
+                    if (m_CellPart[static_cast<size_t>(z) * cellsX + x] != part)
+                    {
+                        continue;
+                    }
+                    for (int c = 0; c < 4; ++c)
+                    {
+                        uint16_t& at = m_CornerAt[static_cast<size_t>(z + c / 2) * nx + x + c % 2];
+                        room += at == kNone ? 1u : 0u;
+                        at = kUsed;
+                    }
+                }
             }
         }
-    }
-    // Each part's corners side by side, and only the ones it uses: a GPU
-    // works on every vertex between the lowest and the highest a draw names,
-    // and most of a sheet laid across a valley is over dry land. A corner
-    // where parts meet is in each.
-    uint32_t room = 0;
-    uint32_t drawn = 0;
-    for (const uint32_t count : cells)
-    {
-        room += std::min(count * 4u, static_cast<uint32_t>(kCorners) * kCorners);
-        drawn += count;
-    }
-    if (drawn == 0)
-    {
+        if (room > 0xFFFFu)
+        {
+            if (fine <= 8)
+            {
+                return false;
+            }
+            continue;
+        }
+        if (!m_Vertices.Allocate(room, Deki::Memory::External) ||
+            !m_Indices.Allocate(static_cast<size_t>(drawn) * 6, Deki::Memory::External))
+        {
+            return false;
+        }
+        Deki3D::VertexPNTC* vertices = m_Vertices.Data();
+        uint16_t* index = m_Indices.Data();
+        uint32_t written = 0;
+        uint32_t corners = 0;
+        for (int part = 0; part < kParts; ++part)
+        {
+            for (size_t i = 0; i < m_CornerAt.Count(); ++i)
+            {
+                m_CornerAt[i] = kNone;
+            }
+            const auto corner = [&](int x, int z)
+            {
+                uint16_t& at = m_CornerAt[static_cast<size_t>(z) * nx + x];
+                if (at == kNone)
+                {
+                    at = static_cast<uint16_t>(corners);
+                    Deki3D::VertexPNTC& vertex = vertices[corners++];
+                    vertex.position = Deki::Vector3(xs[x], 0.0f, zs[z]);
+                    vertex.normal = Deki::Vector3(0.0f, 1.0f, 0.0f);
+                    onGround(xs[x], zs[z], vertex.u, vertex.v);
+                    vertex.color = 0xFFFFFFFFu;
+                }
+                return at;
+            };
+            m_Parts[part].firstIndex = written;
+            for (int z = 0; z < cellsZ; ++z)
+            {
+                for (int x = 0; x < cellsX; ++x)
+                {
+                    if (m_CellPart[static_cast<size_t>(z) * cellsX + x] != part)
+                    {
+                        continue;
+                    }
+                    const uint16_t a = corner(x, z);
+                    const uint16_t b = corner(x + 1, z);
+                    const uint16_t c = corner(x, z + 1);
+                    const uint16_t d = corner(x + 1, z + 1);
+                    // Facing up.
+                    index[written++] = a;
+                    index[written++] = c;
+                    index[written++] = b;
+                    index[written++] = b;
+                    index[written++] = c;
+                    index[written++] = d;
+                }
+            }
+            m_Parts[part].indexCount = written - m_Parts[part].firstIndex;
+        }
+        m_Mesh.vertices = vertices;
+        m_Mesh.indices = index;
+        m_Mesh.vertexCount = corners;
+        m_Mesh.indexCount = written;
+        m_Mesh.revision = Deki3D::NextRevision();
         return true;
     }
-    if (room > 0xFFFFu || !m_Vertices.Allocate(room, Deki::Memory::External) ||
-        !m_Indices.Allocate(static_cast<size_t>(drawn) * 6, Deki::Memory::External))
-    {
-        return false;
-    }
-    constexpr uint16_t kNone = 0xFFFF;
-    Deki3D::VertexPNTC* vertices = m_Vertices.Data();
-    uint16_t* index = m_Indices.Data();
-    uint32_t written = 0;
-    uint32_t corners = 0;
-    for (int part = 0; part < kParts; ++part)
-    {
-        for (size_t i = 0; i < m_CornerAt.Count(); ++i)
-        {
-            m_CornerAt[i] = kNone;
-        }
-        const auto corner = [&](int x, int z)
-        {
-            uint16_t& at = m_CornerAt[static_cast<size_t>(z) * kCorners + x];
-            if (at == kNone)
-            {
-                at = static_cast<uint16_t>(corners);
-                Deki3D::VertexPNTC& vertex = vertices[corners++];
-                const float px = static_cast<float>(x) / kCells * across - half;
-                const float pz = static_cast<float>(z) / kCells * across - half;
-                vertex.position = Deki::Vector3(px, 0.0f, pz);
-                vertex.normal = Deki::Vector3(0.0f, 1.0f, 0.0f);
-                onGround(px, pz, vertex.u, vertex.v);
-                vertex.color = 0xFFFFFFFFu;
-            }
-            return at;
-        };
-        m_Parts[part].firstIndex = written;
-        for (int z = 0; z < kCells; ++z)
-        {
-            for (int x = 0; x < kCells; ++x)
-            {
-                if (m_CellPart[static_cast<size_t>(z) * kCells + x] != part)
-                {
-                    continue;
-                }
-                const uint16_t a = corner(x, z);
-                const uint16_t b = corner(x + 1, z);
-                const uint16_t c = corner(x, z + 1);
-                const uint16_t d = corner(x + 1, z + 1);
-                // Facing up.
-                index[written++] = a;
-                index[written++] = c;
-                index[written++] = b;
-                index[written++] = b;
-                index[written++] = c;
-                index[written++] = d;
-            }
-        }
-        m_Parts[part].indexCount = written - m_Parts[part].firstIndex;
-    }
-    m_Mesh.vertices = vertices;
-    m_Mesh.indices = index;
-    m_Mesh.vertexCount = corners;
-    m_Mesh.indexCount = written;
-    m_Mesh.revision = Deki3D::NextRevision();
-    return true;
 }
 
 bool WaterComponent::BuildWaves()

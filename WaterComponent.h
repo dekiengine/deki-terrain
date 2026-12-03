@@ -120,7 +120,8 @@ private:
     /// Sets the bounds of a sheet `across` metres wide.
     void Build(float across);
     /// Makes the sheet, a grid so the light and the haze worked out at its
-    /// corners follow it into the distance, in its three parts: none over
+    /// corners follow it into the distance, fine over the ground and
+    /// doubling off it (WaterGrid.h), in its three parts: none over
     /// ground that stands above the water; the film at the water's edge,
     /// laid over the ground; the shallows, solid, where the bed shows as
     /// water.shader draws it; and the deep (deeper than `solidFrom` all over
@@ -139,6 +140,7 @@ private:
     Deki::Buffer<uint16_t> m_Indices;
     Deki::Buffer<uint16_t> m_CornerAt;  // while a part is made: where each corner of the grid is in it
     Deki::Buffer<int8_t> m_CellPart;    // while the parts are made: each cell's, -1 for none
+    Deki::Buffer<float> m_Lines;        // while the parts are made: the grid's lines across, then down (WaterGrid.h)
     float m_Built = 0.0f;
     // The bed across the Terrain (water.shader's uTexture1): the ground's
     // colour, and how deep the water is over it. One image, so the shader

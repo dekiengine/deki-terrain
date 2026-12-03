@@ -46,6 +46,13 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   there. It now shows only where the mirror shows the sky.
 
 ### Changed
+- **The see-through water is only as wide as the shore**: the film at the
+  water's edge, laid over the ground, costs the ground under it as well,
+  and it took whole cells of the sheet, 15.6 m across over a 240 m
+  Terrain, so a lake's whole bed was drawn twice. Over the ground the
+  sheet's cells are now fine (`WaterGridLines`, at most 128 a side, about
+  2 m) and grow twice as wide at a time off it, and the film goes 18 cm
+  deep, not 30. At the shore on the RG40XX H, 23 to 28 fps.
 - **Each water draws only its own reflection**: what it reflects (Mirror,
   Screen, Probe or Off) is written into its programs with the part
   (`uVariant`, deki-3d's `Material3D::shaderVariant`), not handed in as

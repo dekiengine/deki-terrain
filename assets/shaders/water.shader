@@ -51,10 +51,10 @@
 // Colours, light and shares are half (16-bit where the GPU has it); places,
 // distances, the reflection's steps and the sun's glint are float.
 
-static const float kFilm = 0.3;    // WaterComponent.cpp's kFilm: how deep the film at the edge goes, in metres
+static const float kFilm = 0.18;   // WaterComponent.cpp's kFilm: how deep the film at the edge goes, in metres
 static const float kFoamNear = 50.0;  // metres: the foam in full up to here
 static const float kFoamFar = 160.0;  // and gone from here on
-static const float kSwash = 0.07;  // how far down the beach the edge draws back as it laps, in metres of height
+static const float kSwash = 0.05;  // how far down the beach the edge draws back as it laps, in metres of height
 // Off: how low the mirrored line of sight runs (the sine of its angle) where
 // it meets the land round the water instead of the sky: up to some 8 degrees,
 // the hills round a lake. Between the two it fades.
@@ -385,7 +385,7 @@ float4 Shade(Fragment f)
         // runs in and out with the lap.
         const half band = step(half(0.0), reach) * (half(1.0) - smoothstep(half(0.03), half(0.07), reach)) * half(0.85);
         const half ring =
-            half(1.0) - smoothstep(half(0.008), half(0.02), abs(reach - (half(0.15) + half(0.05) * lap)));
+            half(1.0) - smoothstep(half(0.008), half(0.02), abs(reach - (half(0.09) + half(0.03) * lap)));
         const half painted = max(band, ring * half(0.5)) * foamShows;
         return float4(lerp(water, light * half(1.05), painted), max(covers, painted));
     }
