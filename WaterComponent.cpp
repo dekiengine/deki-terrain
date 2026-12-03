@@ -90,7 +90,8 @@ WaterComponent::WaterComponent()
     for (uint16_t part = 0; part < kParts; ++part)
     {
         m_Parts[part].materialIndex = part;
-        // water.shader's uVariant: each part's own way through it.
+        // water.shader's uVariant: each part's own way through it (and what
+        // it reflects, set as it is drawn).
         m_Materials[part].shaderVariant = static_cast<uint8_t>(part);
     }
     for (Deki3D::Material3D& material : m_Materials)
@@ -567,16 +568,24 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
             mesh->shader.ptr = nullptr;
             mesh->shader.loadAttempted = false;
         }
-        // uParams: how rough, how long a ripple is, and what it reflects
-        // (1 the mirror image, 2 the frame before, 3 the probe, 0 the sky)
-        // plus 4 when
-        // stylized. uColor: its colour.
-        const float reflects = reflection == WaterReflection::Mirror   ? 1.0f
-                               : reflection == WaterReflection::Screen ? 2.0f
-                               : reflection == WaterReflection::Probe  ? 3.0f
-                                                                       : 0.0f;
+        // uVariant: the part (its low two bits) and what it reflects (the
+        // next two: 1 the mirror image, 2 the frame before, 3 the probe, 0
+        // the sky), written into each part's program, so a program holds
+        // only its own reflection's way through water.shader. Carried as a
+        // uniform, the screen reflection's steps alone made a small GPU's
+        // program for every water twice as heavy.
+        const uint8_t reflects = reflection == WaterReflection::Mirror   ? 1
+                                 : reflection == WaterReflection::Screen ? 2
+                                 : reflection == WaterReflection::Probe  ? 3
+                                                                         : 0;
+        for (uint16_t part = 0; part < kParts; ++part)
+        {
+            m_Materials[part].shaderVariant = static_cast<uint8_t>(part | reflects << 2);
+        }
+        // uParams: how rough, how long a ripple is, and 1 when stylized.
+        // uColor: its colour.
         const Deki::Vector3 params(std::min(std::max(ripples, 0.0f), 1.0f), std::max(rippleSize, 0.1f),
-                                   reflects + (style == WaterStyle::Stylized ? 4.0f : 0.0f));
+                                   style == WaterStyle::Stylized ? 1.0f : 0.0f);
         if (mesh->shaderParams != params)
         {
             mesh->shaderParams = params;

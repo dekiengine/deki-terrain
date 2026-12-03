@@ -6,13 +6,15 @@
 //
 //   uParams.x  how rough the surface is, 0 to 1
 //   uParams.y  how long a ripple is, in metres
-//   uParams.z  what it reflects: 1 the scene's mirror image, 2 the frame
-//              before (Screen), 3 the reflection probe, 0 a painted sky
-//              (Off); plus 4 for the Stylized style
+//   uParams.z  1 for the Stylized style
 //   uColor     the water's own colour in the deep (rgb); how deep the eye
 //              sees into it, a sixteenth of the metres (a)
-//   uVariant   which part of the water this is: 0 the film at its edge,
-//              1 the shallows, 2 the deep
+//   uVariant   which part of the water this is (its low two bits): 0 the
+//              film at its edge, 1 the shallows, 2 the deep; and what it
+//              reflects (the next two): 1 the scene's mirror image, 2 the
+//              frame before (Screen), 3 the reflection probe, 0 a painted
+//              sky (Off). Written into the program, so each holds only its
+//              own reflection.
 //   uTexture1  the bed under the water, laid across the Terrain (f.uv is
 //              the place on the ground): the ground's own colour there
 //              (rgb), and how deep it lies (a): the square root of a
@@ -162,11 +164,12 @@ float3 ScreenReflection(float3 position, float3 sky, float2 bend)
 
 float4 Shade(Fragment f)
 {
-    const bool stylized = uParams.z > 3.5;
-    const float reflects = uParams.z - (stylized ? 4.0 : 0.0);
-    const bool mirrors = reflects > 0.5 && reflects < 1.5;
-    const bool screen = reflects > 1.5 && reflects < 2.5;
-    const bool probe = reflects > 2.5;
+    const bool stylized = uParams.z > 0.5;
+    const int part = uVariant & 3;
+    const int reflects = uVariant >> 2;
+    const bool mirrors = reflects == 1;
+    const bool screen = reflects == 2;
+    const bool probe = reflects == 3;
     const float3 eyeward = uEye - f.position;
     const float nearness = rsqrt(dot(eyeward, eyeward));
     const half rough = half(uParams.x);
@@ -191,7 +194,7 @@ float4 Shade(Fragment f)
     // showing through it.
     half3 under = own;
     half depth = half(16.0);
-    if (uVariant != 2)
+    if (part != 2)
     {
         // (Read where the pixel is: read aside by the ripples' tilt, so the
         // bed wavers, cost a Mali-G31 0.4 M cycles a frame.)
@@ -347,7 +350,7 @@ float4 Shade(Fragment f)
 
     // Lit as the ground is, under what it mirrors: in full from 25 cm deep,
     // as at its edge it is a film over the ground.
-    if (uVariant != 2)
+    if (part != 2)
     {
         mirror *= saturate(depth * half(4.0));
     }
@@ -358,7 +361,7 @@ float4 Shade(Fragment f)
         const half crest = first.b * (half(0.3) + second.b);
         water += light * (smoothstep(half(0.62), half(0.66), crest) * half(0.22) * rough * (half(1.0) - half(0.7) * away));
     }
-    if (uVariant != 0)
+    if (part != 0)
     {
         return float4(water, 1.0);
     }

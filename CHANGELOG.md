@@ -46,6 +46,14 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   there. It now shows only where the mirror shows the sky.
 
 ### Changed
+- **Each water draws only its own reflection**: what it reflects (Mirror,
+  Screen, Probe or Off) is written into its programs with the part
+  (`uVariant`, deki-3d's `Material3D::shaderVariant`), not handed in as
+  `uParams.z`, which now says only whether it is Stylized. A program used
+  to carry every reflection's code, the Screen reflection's steps too, and
+  a small GPU sized it for the worst: on a Mali-G31 the water needed 63
+  registers, ran half the threads and spilled. With no reflection a part
+  now needs 32 and runs them all, at 17 to 25 cycles a pixel.
 - **The ground and water shaders in 16 bits**: colours, light, normals and
   the layers' weights are `half`, positions and distances `float`. On a
   Mali-G31 (malioc) the ground's pixel went from 91.5 to 85 cycles and no
