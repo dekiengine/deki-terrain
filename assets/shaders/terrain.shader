@@ -30,7 +30,9 @@
 //   uParams.x  how many units a photo spans on the ground (0: 6)
 //
 // A pixel reads one photo, two near the wavy edge where layers meet, and
-// none far off, so the one-core GPU of a small handheld keeps up. Which
+// none far off, so the one-core GPU of a small handheld keeps up. Its
+// colours, light and shares are half (16-bit where the GPU has it, twice
+// as fast); where it is and its photos' uvs stay float. Which
 // layers a pixel takes are picked by their shares against the shape map's
 // layer pick; their colours blend smoothly, as the corners' colour has them.
 
@@ -52,9 +54,9 @@ static const float kWetAbove = 0.22;    // how far above the scene's water the g
 // as the finest ground would, whatever level of detail draws it, and the
 // GPU works out one light a pixel rather than every one. Lit any other way,
 // the shading model's light as it is.
-float3 GroundLight(Fragment f, float3 n, float relief)
+half3 GroundLight(Fragment f, half3 n, half relief)
 {
-    float3 light = f.light;
+    half3 light = f.light;
     if (uShading != 1 || uHasNormals == 0)
     {
         return light;
@@ -63,23 +65,23 @@ float3 GroundLight(Fragment f, float3 n, float relief)
     // way everywhere, so the swap is exact.
     if (uLightCount > 0 && uLightPosition[0].w < 0.5)
     {
-        const float3 toward = -uLightDirection[0].xyz;
+        const half3 toward = half3(-uLightDirection[0].xyz);
         // The photos' relief with it: where the ground's fine detail rises
         // away from the light it is darker, where it faces it lighter.
-        const float change = max(dot(n, toward), 0.0) - max(dot(f.normal, toward), 0.0) + relief;
+        const half change = max(dot(n, toward), half(0.0)) - max(dot(f.normal, toward), half(0.0)) + relief;
         // In its shadow, if it casts one, as much as reaches here, from the
         // shading model rather than a shadow read of its own (the clouds'
         // shade in); without a shadow, under the clouds' shade.
         const float map = uLightCone[0].z;
-        const float reach = map > 1.5 ? f.shadow.y : (map > 0.5 ? f.shadow.x : f.clouds);
-        light += uLightColor[0].rgb * (change * reach);
+        const half reach = map > 1.5 ? f.shadow.y : (map > 0.5 ? f.shadow.x : f.clouds);
+        light += half3(uLightColor[0].rgb) * (change * reach);
     }
-    return clamp(light, 0.0, 2.0);
+    return clamp(light, half(0.0), half(2.0));
 }
 
-float Brightness(float3 c)
+half Brightness(half3 c)
 {
-    return dot(c, float3(0.299, 0.587, 0.114));
+    return dot(c, half3(0.299, 0.587, 0.114));
 }
 
 // The mip level the photos are read at, where `laid` is: a little finer
@@ -97,9 +99,9 @@ float PhotoLevel(float2 laid)
 }
 
 // Layer `layer`'s photo at `laid`, at mip level `level` (PhotoLevel).
-float3 LayerPhoto(float2 laid, float layer, float level)
+half3 LayerPhoto(float2 laid, float layer, float level)
 {
-    return uTextureArray.SampleLevel(uTextureArraySampler, float3(laid, layer), level).rgb;
+    return half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(laid, layer), level).rgb);
 }
 
 // How much of each layer's photo a pixel draws: layer 0 in low.x, layer 7
@@ -113,32 +115,32 @@ float3 LayerPhoto(float2 laid, float layer, float level)
 // byte or two a corner's rounding leaves on other layers takes no room.
 struct LayerWeights
 {
-    float4 low;
-    float4 high;
+    half4 low;
+    half4 high;
 };
 
-LayerWeights WeighLayers(float4 low, float4 high, float pick)
+LayerWeights WeighLayers(half4 low, half4 high, half pick)
 {
-    low = max(low - kTrim, 0.0);
-    high = max(high - kTrim, 0.0);
-    const float4 lowRun = float4(low.x, low.x + low.y, low.x + low.y + low.z, low.x + low.y + low.z + low.w);
-    const float4 highRun =
-        lowRun.w + float4(high.x, high.x + high.y, high.x + high.y + high.z, high.x + high.y + high.z + high.w);
-    const float total = max(highRun.w, 0.0001);
-    const float at = pick * total;
-    const float before = max(at - kEdge, 0.0);
-    const float after = min(at + kEdge, total);
+    low = max(low - half(kTrim), half(0.0));
+    high = max(high - half(kTrim), half(0.0));
+    const half4 lowRun = half4(low.x, low.x + low.y, low.x + low.y + low.z, low.x + low.y + low.z + low.w);
+    const half4 highRun =
+        lowRun.w + half4(high.x, high.x + high.y, high.x + high.y + high.z, high.x + high.y + high.z + high.w);
+    const half total = max(highRun.w, half(0.001));
+    const half at = pick * total;
+    const half before = max(at - half(kEdge), half(0.0));
+    const half after = min(at + half(kEdge), total);
     // Each layer's stretch, from the running share before it to its own.
-    const float4 lowStart = float4(0.0, lowRun.xyz);
-    const float4 highStart = float4(lowRun.w, highRun.xyz);
+    const half4 lowStart = half4(half(0.0), lowRun.xyz);
+    const half4 highStart = half4(lowRun.w, highRun.xyz);
     LayerWeights weights;
-    const float unit = 1.0 / max(after - before, 0.0001);
-    weights.low = max(min(lowRun, after) - max(lowStart, before), 0.0) * unit;
-    weights.high = float4(0.0, 0.0, 0.0, 0.0);
+    const half unit = half(1.0) / max(after - before, half(0.001));
+    weights.low = max(min(lowRun, after) - max(lowStart, before), half(0.0)) * unit;
+    weights.high = half4(0.0, 0.0, 0.0, 0.0);
     // Layers 4 to 7 only where they lie: most terrains have fewer.
     if (highRun.w > lowRun.w)
     {
-        weights.high = max(min(highRun, after) - max(highStart, before), 0.0) * unit;
+        weights.high = max(min(highRun, after) - max(highStart, before), half(0.0)) * unit;
     }
     return weights;
 }
@@ -148,12 +150,12 @@ LayerWeights WeighLayers(float4 low, float4 high, float pick)
 // step towards the strongest light at `there`. Each layer's own relief, by
 // the same weight as its photo: the blended photo against one layer's a step
 // away read as a bump along every edge between layers, a bright band.
-void AddLayer(float weight, float layer, float2 laid, float2 there, float level, bool bumps, inout float3 photo,
-              inout float relief)
+void AddLayer(half weight, float layer, float2 laid, float2 there, float level, bool bumps, inout half3 photo,
+              inout half relief)
 {
-    if (weight > 0.0)
+    if (weight > half(0.0))
     {
-        const float3 read = LayerPhoto(laid, layer, level);
+        const half3 read = LayerPhoto(laid, layer, level);
         photo += read * weight;
         if (bumps)
         {
@@ -175,21 +177,21 @@ float4 Shade(Fragment f)
     // image bent by ripples, and cost as much there as here.
     if (uInMirror != 0)
     {
-        return float4(SnowOn(f.albedo.rgb, SnowLevel(f.normal), 0.5) * f.light, 1.0);
+        return float4(SnowOn(f.albedo.rgb, SnowLevel(f.normal), half(0.5)) * f.light, 1.0);
     }
 
     // The shape map where this pixel is, between its texels.
     const float2 at = (f.uv * (kMapSide - 1.0) + 0.5) / kMapSide;
-    const float4 shape = uTexture1.Sample(uTexture1Sampler, at);
-    const float2 nxz = shape.rg * 2.0 - 1.0;
-    const float3 own = float3(nxz.x, sqrt(saturate(1.0 - dot(nxz, nxz))), nxz.y);
+    const half4 shape = half4(uTexture1.Sample(uTexture1Sampler, at));
+    const half2 nxz = shape.rg * half(2.0) - half(1.0);
+    const half3 own = half3(nxz.x, sqrt(saturate(half(1.0) - dot(nxz, nxz))), nxz.y);
     // Unit already, and the normal matrix only turns it.
-    const float3 n = mul((float3x3)uNormalMatrix, own);
+    const half3 n = mul(half3x3((float3x3)uNormalMatrix), own);
 
     // The layers' photo, half way (its average, no change) where there is
     // none, and its relief (Detail High).
-    float3 photo = float3(0.5, 0.5, 0.5);
-    float relief = 0.0;
+    half3 photo = half3(0.5, 0.5, 0.5);
+    half relief = half(0.0);
     const float3 world = f.position;
     const float away = length(uEye - world);
     const float span = uParams.x > 0.0 ? uParams.x : 6.0;
@@ -200,15 +202,16 @@ float4 Shade(Fragment f)
         const LayerWeights weights = WeighLayers(f.data0, f.data1, shape.a);
         const float2 there = laid + -uLightDirection[0].xz * (kBumpReach / span);
         const bool bumps = uVariant == 2;
-        photo = float3(0.0, 0.0, 0.0);
-        const float4 most = max(weights.low, weights.high);
-        if (max(max(most.x, most.y), max(most.z, most.w)) > 0.999)
+        photo = half3(0.0, 0.0, 0.0);
+        const half4 most = max(weights.low, weights.high);
+        // In half a weight of 1 can come out a little under it.
+        if (max(max(most.x, most.y), max(most.z, most.w)) > half(0.99))
         {
             // Most of the ground: one layer fills the window. Which one, as
             // its weight is 1 and the others 0.
-            const float layer = dot(weights.low, float4(0.0, 1.0, 2.0, 3.0)) +
-                                dot(weights.high, float4(4.0, 5.0, 6.0, 7.0));
-            AddLayer(1.0, round(layer), laid, there, level, bumps, photo, relief);
+            const half layer = dot(weights.low, half4(0.0, 1.0, 2.0, 3.0)) +
+                               dot(weights.high, half4(4.0, 5.0, 6.0, 7.0));
+            AddLayer(half(1.0), float(round(layer)), laid, there, level, bumps, photo, relief);
         }
         else
         {
@@ -222,9 +225,9 @@ float4 Shade(Fragment f)
             AddLayer(weights.high.w, 7.0, laid, there, level, bumps, photo, relief);
         }
         // Far off it fades to the layers' colours alone.
-        const float far = smoothstep(kDetailNear, kDetailFar, away);
-        photo = lerp(photo, float3(0.5, 0.5, 0.5), far);
-        relief *= kBump * (1.0 - far);
+        const half far = half(smoothstep(kDetailNear, kDetailFar, away));
+        photo = lerp(photo, half3(0.5, 0.5, 0.5), far);
+        relief *= half(kBump) * (half(1.0) - far);
     }
 
     // Snowy as the scene's weather says (deki-3d's SnowOn), settled by the
@@ -233,11 +236,11 @@ float4 Shade(Fragment f)
     // darker from the water line down, as wet sand is, fading out up the
     // beach (water.shader draws its bed as dark). No snow lies on the wet
     // ground, nor under the water.
-    const float dry = saturate((world.y - uWaterLevel) / kWetAbove);
-    const float wet = 1.0 - dry;
+    const half dry = half(saturate((world.y - uWaterLevel) / kWetAbove));
+    const half wet = half(1.0) - dry;
     // Twice the photo times the corners' colour is the photo again, with the
     // ground's patches and shade.
-    const float3 ground = f.albedo.rgb * (shape.b * kShadeRange * 2.0) * photo;
-    const float3 albedo = SnowOn(ground, SnowLevel(n) * dry, Brightness(photo));
-    return float4(albedo * GroundLight(f, n, relief) * (1.0 - 0.32 * wet), 1.0);
+    const half3 ground = f.albedo.rgb * (shape.b * half(kShadeRange * 2.0)) * photo;
+    const half3 albedo = SnowOn(ground, SnowLevel(n) * dry, Brightness(photo));
+    return float4(albedo * GroundLight(f, n, relief) * (half(1.0) - half(0.32) * wet), 1.0);
 }

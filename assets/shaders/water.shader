@@ -45,6 +45,9 @@
 // The bed is one image, and so one read, on purpose: with a fifth image
 // read in the shallows a Mali-G31 drew a lake filling the screen a fifth
 // slower.
+//
+// Colours, light and shares are half (16-bit where the GPU has it); places,
+// distances, the reflection's steps and the sun's glint are float.
 
 static const float kFilm = 0.3;    // WaterComponent.cpp's kFilm: how deep the film at the edge goes, in metres
 static const float kFoamNear = 50.0;  // metres: the foam in full up to here
@@ -166,6 +169,10 @@ float4 Shade(Fragment f)
     const bool probe = reflects > 2.5;
     const float3 eyeward = uEye - f.position;
     const float nearness = rsqrt(dot(eyeward, eyeward));
+    const half rough = half(uParams.x);
+    const half3 own = half3(uColor.rgb);
+    const half3 ambient = half3(uAmbient) * half(1.5);
+    const half3 haze = uHaze.a > 0.0 ? half3(uHaze.rgb) : ambient;
     // Ripples: the image of them read twice, at two sizes neither a whole
     // multiple of the other, the second turned a quarter round, each
     // drifting its own way, so no row of them repeats. Far
@@ -173,89 +180,92 @@ float4 Shade(Fragment f)
     // Only the surface's tilt, which is all a mirror shows.
     const float2 q = f.position.xz / max(uParams.y, 0.1);
     const float t = uTime;
-    const float4 first = uTexture2.Sample(uTexture2Sampler, q * 0.21 + t * float2(0.031, 0.017));
-    const float4 second = uTexture2.Sample(uTexture2Sampler, float2(q.y, -q.x) * 0.127 + t * float2(-0.019, 0.027));
+    const half4 first = half4(uTexture2.Sample(uTexture2Sampler, q * 0.21 + t * float2(0.031, 0.017)));
+    const half4 second =
+        half4(uTexture2.Sample(uTexture2Sampler, float2(q.y, -q.x) * 0.127 + t * float2(-0.019, 0.027)));
     // In patches, as a breeze ruffles some of a lake and leaves the rest.
-    const float2 tilt = (first.rg + second.rg - 1.0) * (uParams.x * (0.092 + 0.172 * second.a));
+    const half2 tilt = (first.rg + second.rg - half(1.0)) * (rough * (half(0.092) + half(0.172) * second.a));
 
     // What is under the surface, before any light: the water's own colour
     // in the deep. Nearer the shore, how deep it is here, and the bed
     // showing through it.
-    float3 under = uColor.rgb;
-    float depth = 16.0;
+    half3 under = own;
+    half depth = half(16.0);
     if (uVariant != 2)
     {
         // (Read where the pixel is: read aside by the ripples' tilt, so the
         // bed wavers, cost a Mali-G31 0.4 M cycles a frame.)
-        const float4 bed = uTexture1.Sample(uTexture1Sampler, f.uv);
-        depth = bed.a * bed.a * 16.0;
+        const half4 bed = half4(uTexture1.Sample(uTexture1Sampler, f.uv));
+        depth = bed.a * bed.a * half(16.0);
         // How much of the way to where the bed is lost to sight: three
         // times as deep as the eye sees clearly.
-        const float down = saturate(depth / max(uColor.a * 48.0, 0.15));
+        const half down = saturate(depth / max(half(uColor.a) * half(48.0), half(0.15)));
         // How much of the bed the water lets through: all at the shore,
         // none from there on.
-        const float through = (1.0 - down) * (1.0 - down) * (1.0 - down);
+        const half through = (half(1.0) - down) * (half(1.0) - down) * (half(1.0) - down);
         // The light the ripples gather on the bed: the first reading's
         // net of bright lines, whole, brighter and fainter along them as
         // the second's drifts across. (Only where both had a line, the net
         // was cut into pieces.)
-        const float lines = first.b * (0.3 + second.b);
+        const half lines = first.b * (half(0.3) + second.b);
         // Wet, the bed is darker than the dry ground the image holds
         // (terrain.shader's wet shore).
-        const float3 lit = bed.rgb * (0.68 + lines * uParams.x * 0.7);
+        const half3 lit = bed.rgb * (half(0.68) + lines * rough * half(0.7));
         // The water's colour: pale over the sand, its own in the deep.
-        const float3 pale = uColor.rgb * 0.35 + float3(0.10, 0.36, 0.34);
-        under = lerp(lerp(pale, uColor.rgb, down), lit, through);
+        const half3 pale = own * half(0.35) + half3(0.10, 0.36, 0.34);
+        under = lerp(lerp(pale, own, down), lit, through);
         if (stylized)
         {
-            const float3 shore = float3(0.52, 0.80, 0.76);
-            const float3 mid = lerp(uColor.rgb, shore, 0.45);
+            const half3 shore = half3(0.52, 0.80, 0.76);
+            const half3 mid = lerp(own, shore, half(0.45));
             // A soft fade from the shore's colour into the deep's, no bands.
-            const float outer = smoothstep(0.0, 0.45, down);
-            const float deep = smoothstep(0.2, 0.85, down);
-            under = lerp(lerp(shore, mid, outer), uColor.rgb, deep);
-            under = lerp(under, lerp(bed.rgb, shore, 0.45), (1.0 - outer) * 0.55);
+            const half outer = smoothstep(half(0.0), half(0.45), down);
+            const half deep = smoothstep(half(0.2), half(0.85), down);
+            under = lerp(lerp(shore, mid, outer), own, deep);
+            under = lerp(under, lerp(bed.rgb, shore, half(0.45)), (half(1.0) - outer) * half(0.55));
             // The light the ripples gather, as flat white lines.
-            under += smoothstep(0.55, 0.6, lines) * 0.18 * (1.0 - deep) * uParams.x;
+            under += smoothstep(half(0.55), half(0.6), lines) * half(0.18) * (half(1.0) - deep) * rough;
         }
     }
 
     // How much it mirrors: nearly all at a grazing angle (Fresnel), by the
     // level surface so it does not glitter.
-    const float away = 1.0 - saturate(eyeward.y * nearness);
-    const float away2 = away * away;
+    const half away = half(1.0 - saturate(eyeward.y * nearness));
+    const half away2 = away * away;
     // Less where the breeze ruffles it: the patches show darker, the
     // water's own colour, among the smooth ones that mirror.
     // How far each ripple leans to the eye or away: one that leans away
     // mirrors more, which is what draws the ripples on open water.
-    const float lean = dot(tilt, eyeward.xz) * nearness;
-    float mirror = saturate(min(0.02 + 0.98 * away2 * away2, 0.92) * (1.0 - 0.3 * second.a * uParams.x) - lean * 0.8);
+    const half lean = dot(tilt, half2(eyeward.xz * nearness));
+    half mirror = saturate(min(half(0.02) + half(0.98) * away2 * away2, half(0.92)) *
+                               (half(1.0) - half(0.3) * second.a * rough) -
+                           lean * half(0.8));
 
     // The sky's colour at the horizon.
-    float3 sky = (uHaze.a > 0.0 ? uHaze.rgb : uAmbient * 1.5) * 0.85;
+    half3 sky = haze * half(0.85);
     // Off, nothing of the scene is drawn for it: a sky painted from the
     // light's colours, pale at the horizon and deeper overhead, warmer
     // towards the sun; and, where the mirrored line of sight runs low, the
     // land round the water, a darker band under the far shore. The ripples
     // bend both, so the band's edge wavers.
-    float bank = 0.0;
+    half bank = half(0.0);
     if (!mirrors && !screen && !probe)
     {
-        const float rise = eyeward.y * nearness - lean * 0.35 + tilt.x * 0.04;
-        float3 horizon = uHaze.a > 0.0 ? uHaze.rgb : uAmbient * 1.5;
+        const half rise = half(eyeward.y * nearness) - lean * half(0.35) + tilt.x * half(0.04);
+        half3 horizon = haze;
         if (uHaze.a > 0.0)
         {
-            const float sunward = saturate(dot(-eyeward * nearness, uHazeToward));
-            horizon = lerp(horizon, uHazeSun, sunward * sunward);
+            const half sunward = half(saturate(dot(-eyeward * nearness, uHazeToward)));
+            horizon = lerp(horizon, half3(uHazeSun), sunward * sunward);
         }
-        const float3 overhead = lerp(horizon, uAmbient * 1.5, 0.55) * 0.8;
-        sky = lerp(horizon * 0.9, overhead, smoothstep(0.0, 0.5, rise));
-        bank = 1.0 - smoothstep(kBankLow, kBankHigh, rise);
-        const float3 land = lerp(uColor.rgb * 0.4, uAmbientGround, 0.25);
-        sky = lerp(sky, land, bank * 0.85);
+        const half3 overhead = lerp(horizon, ambient, half(0.55)) * half(0.8);
+        sky = lerp(horizon * half(0.9), overhead, smoothstep(half(0.0), half(0.5), rise));
+        bank = half(1.0) - smoothstep(half(kBankLow), half(kBankHigh), rise);
+        const half3 land = lerp(own * half(0.4), half3(uAmbientGround), half(0.25));
+        sky = lerp(sky, land, bank * half(0.85));
         // A painted sky is less than a true one: more of the water's own
         // colour shows, the deep blue across the middle of a lake.
-        mirror *= lerp(0.7, 1.0, bank);
+        mirror *= lerp(half(0.7), half(1.0), bank);
     }
     if (mirrors)
     {
@@ -263,11 +273,11 @@ float4 Shade(Fragment f)
         // tilt bends the line of sight: much less across than up and down,
         // which is why a mirror image in water is drawn out towards the
         // eye; and less towards the horizon, where the image ends.
-        const float2 bend = float2(tilt.x * 0.2, lean * 0.7);
+        const float2 bend = float2(tilt.x * half(0.2), lean * half(0.7));
         // Read a texel of the image nearer the eye than the pixel: at the
         // far shore the image ends, and between its texels what is past
         // its end would show as a bright line.
-        sky = MirrorAt(f.pixel - float2(0.0, 2.5), bend * min((1.0 - away) * 6.0, 1.0));
+        sky = half3(MirrorAt(f.pixel - float2(0.0, 2.5), bend * min((1.0 - away) * 6.0, 1.0)));
     }
     else if (probe)
     {
@@ -275,74 +285,78 @@ float4 Shade(Fragment f)
         // turned by the ripples as the mirror image is.
         const float3 ahead = normalize(f.position - uEye);
         const float3 across = normalize(float3(-ahead.z, 0.0, ahead.x) + float3(1e-4, 0.0, 0.0));
-        const float2 bend = float2(tilt.x * 0.2, -lean * 0.25) * min((1.0 - away) * 6.0, 1.0);
-        const float4 seen = ProbeAt(float3(ahead.x, abs(ahead.y), ahead.z) + across * bend.x + float3(0.0, bend.y, 0.0));
+        const float2 bend = float2(tilt.x * half(0.2), -lean * half(0.25)) * min((1.0 - away) * 6.0, 1.0);
+        const half4 seen =
+            half4(ProbeAt(float3(ahead.x, abs(ahead.y), ahead.z) + across * bend.x + float3(0.0, bend.y, 0.0)));
         sky = lerp(sky, seen.rgb, seen.a);
     }
-    else if (screen && mirror > kReflectShows)
+    else if (screen && mirror > half(kReflectShows))
     {
         // Only where it shows: looking down at the water near the eye, it
         // mirrors little and its own colour is most of it. A lake filling a
         // handheld's screen paid for every pixel of it.
         // Faded in over the next twentieth, so no line shows where it starts.
-        sky = lerp(sky,
-                   ScreenReflection(f.position, sky, float2(tilt.x * 0.2, -lean * 0.25) * min((1.0 - away) * 6.0, 1.0)),
-                   saturate((mirror - kReflectShows) * 20.0));
+        const float2 bend = float2(tilt.x * half(0.2), -lean * half(0.25)) * min((1.0 - away) * 6.0, 1.0);
+        sky = lerp(sky, half3(ScreenReflection(f.position, sky, bend)),
+                   saturate((mirror - half(kReflectShows)) * half(20.0)));
     }
     // In the clouds' shade and in shadow its own colour and foam darken, a
     // little: light scattered in the water keeps its colour in shade, so it
     // gets back three quarters of the sun the shadow took (taking the sky's
     // light alone made a dark, oily patch). How much sun reaches it comes
     // with the fragment, read once by the mesh's own lighting.
-    const float sunReach = min(f.shadow.x, f.clouds);
-    float3 light = f.light;
-    if (uLightCount > 0 && uLightPosition[0].w < 0.5)
+    const half sunReach = min(f.shadow.x, f.clouds);
+    half3 light = f.light;
+    const bool sun = uLightCount > 0 && uLightPosition[0].w < 0.5;
+    if (sun)
     {
-        light += uLightColor[0].rgb * (saturate(-uLightDirection[0].y) * uCloudThrough * (1.0 - sunReach) * 0.75);
+        light += half3(uLightColor[0].rgb) *
+                 (half(saturate(-uLightDirection[0].y) * uCloudThrough) * (half(1.0) - sunReach) * half(0.75));
     }
     // The sun's glint where the ripples turn its light to the eye: only
-    // where the mirrored line of sight is near the sun's.
-    if (uLightCount > 0 && uLightPosition[0].w < 0.5)
+    // where the mirrored line of sight is near the sun's. Turned in 32 bits:
+    // eight times a dot near 1, 16 bits would draw the glint in rings.
+    if (sun)
     {
         const float3 toEye = eyeward * nearness;
         const float3 n = float3(tilt.x, 1.0, tilt.y);
         const float3 mirrored = 2.0 * dot(toEye, n) * n - toEye;
-        const float turned = saturate(dot(mirrored, -uLightDirection[0].xyz) * 8.0 - 7.0);
-        const float turned2 = turned * turned;
+        const half turned = half(saturate(dot(mirrored, -uLightDirection[0].xyz) * 8.0 - 7.0));
+        const half turned2 = turned * turned;
         // Only where the mirror shows the sky: where it shows a hill, the
         // sun is behind the hill. Round a sun that low the sky is brighter
         // than the hills against it, so the hill shows as darker than the
         // haze at the horizon.
-        float clear = 1.0 - bank;
+        half clear = half(1.0) - bank;
         if (mirrors || screen || probe)
         {
-            const float3 kLuma = float3(0.2126, 0.7152, 0.0722);
-            const float3 horizon = uHaze.a > 0.0 ? uHaze.rgb : uAmbient * 1.5;
-            clear = saturate((dot(sky, kLuma) / max(dot(horizon, kLuma), 1e-3) - 0.55) * 4.0);
+            const half3 kLuma = half3(0.2126, 0.7152, 0.0722);
+            clear = saturate((dot(sky, kLuma) / max(dot(haze, kLuma), half(0.001)) - half(0.55)) * half(4.0));
         }
-        const float glint = turned2 * turned2 * turned2;
-        sky += uLightColor[0].rgb * ((stylized ? step(0.35, glint) * 1.3 : glint * 1.6) * clear * sunReach);
+        const half glint = turned2 * turned2 * turned2;
+        sky += half3(uLightColor[0].rgb) *
+               ((stylized ? step(half(0.35), glint) * half(1.3) : glint * half(1.6)) * clear * sunReach);
     }
     if (stylized)
     {
         // A softer mirror, leaning a little to the sky's colour at the
         // horizon.
-        sky = lerp(sky, uHaze.a > 0.0 ? uHaze.rgb : uAmbient * 1.5, 0.15);
-        mirror *= 0.9;
+        sky = lerp(sky, haze, half(0.15));
+        mirror *= half(0.9);
     }
 
     // Lit as the ground is, under what it mirrors: in full from 25 cm deep,
     // as at its edge it is a film over the ground.
     if (uVariant != 2)
     {
-        mirror *= saturate(depth * 4.0);
+        mirror *= saturate(depth * half(4.0));
     }
-    float3 water = lerp(under * light, sky, mirror);
+    half3 water = lerp(under * light, sky, mirror);
     if (stylized)
     {
         // White streaks along the ripples' crests, fading into the distance.
-        const float crest = first.b * (0.3 + second.b);
-        water += light * (smoothstep(0.62, 0.66, crest) * 0.22 * uParams.x * (1.0 - 0.7 * away));
+        const half crest = first.b * (half(0.3) + second.b);
+        water += light * (smoothstep(half(0.62), half(0.66), crest) * half(0.22) * rough * (half(1.0) - half(0.7) * away));
     }
     if (uVariant != 0)
     {
@@ -353,28 +367,29 @@ float4 Shade(Fragment f)
     // laps up the beach, as far as the sheet lies, and draws back, only a
     // little out of step along the shore; the ground it leaves is wet (the
     // terrain's shader darkens it along the water line).
-    const float lap = 0.5 + 0.5 * sin(t * 0.8 + first.a * 1.5);
-    const float reach = depth - kSwash * (1.0 - lap);
+    const half lap = half(0.5 + 0.5 * sin(t * 0.8 + first.a * 1.5));
+    const half reach = depth - half(kSwash) * (half(1.0) - lap);
     // It comes in with its depth, so it and the ground run into each other;
     // whole by the film's depth however far it has drawn back, as the
     // solid water beside the film is.
-    const float covers = saturate(reach / (kFilm - kSwash));
+    const half covers = saturate(reach / half(kFilm - kSwash));
     // The foam fades out far off: there a line a few centimetres deep is
     // thinner than a pixel and breaks into dashes along the shore.
-    const float foamShows = 1.0 - smoothstep(kFoamNear, kFoamFar, 1.0 / nearness);
+    const half foamShows = half(1.0 - smoothstep(kFoamNear, kFoamFar, 1.0 / nearness));
     if (stylized)
     {
         // A solid band of foam at the edge, and a thin line outside it that
         // runs in and out with the lap.
-        const float band = step(0.0, reach) * (1.0 - smoothstep(0.03, 0.07, reach)) * 0.85;
-        const float ring = 1.0 - smoothstep(0.008, 0.02, abs(reach - (0.15 + 0.05 * lap)));
-        const float painted = max(band, ring * 0.5) * foamShows;
-        return float4(lerp(water, light * 1.05, painted), max(covers, painted));
+        const half band = step(half(0.0), reach) * (half(1.0) - smoothstep(half(0.03), half(0.07), reach)) * half(0.85);
+        const half ring =
+            half(1.0) - smoothstep(half(0.008), half(0.02), abs(reach - (half(0.15) + half(0.05) * lap)));
+        const half painted = max(band, ring * half(0.5)) * foamShows;
+        return float4(lerp(water, light * half(1.05), painted), max(covers, painted));
     }
     // Foam along its edge: one soft line the whole way round, there all
     // the time, a little thicker as the water runs up the beach. (Coming
     // and going with the lap, it showed in pieces that began and ended.)
-    const float edge = saturate(reach * 25.0) * saturate(1.0 - reach / 0.1);
-    const float foam = edge * edge * (0.3 + 0.2 * lap + 0.15 * first.a) * foamShows;
-    return float4(lerp(water, light * 0.95, foam), max(covers, foam));
+    const half edge = saturate(reach * half(25.0)) * saturate(half(1.0) - reach / half(0.1));
+    const half foam = edge * edge * (half(0.3) + half(0.2) * lap + half(0.15) * first.a) * foamShows;
+    return float4(lerp(water, light * half(0.95), foam), max(covers, foam));
 }

@@ -46,6 +46,12 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   there. It now shows only where the mirror shows the sky.
 
 ### Changed
+- **The ground and water shaders in 16 bits**: colours, light, normals and
+  the layers' weights are `half`, positions and distances `float`. On a
+  Mali-G31 (malioc) the ground's pixel went from 91.5 to 85 cycles and no
+  longer spills registers (40 bytes); the water's from 105.5 to 103, and
+  spills 4 bytes, not 24. A layer is drawn alone above 99% of the ground
+  (it was 99.9%: in 16 bits a whole weight can come out a little under 1).
 - **The ground is drawn after what stands on it** (deki-3d's ground meshes),
   so its pixels hidden by grass and trees are not shaded.
 - **Each layer's photo on the ground again**: the terrain hands the shader
