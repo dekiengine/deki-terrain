@@ -537,6 +537,7 @@ public:
             PaintRules& r = m_Edit.rules;
             ui.SliderField(Tr("Snow Line"), &r.snowLine, 0.0f, 1.0f);
             ui.SliderField(Tr("Shore Line"), &r.shoreLine, 0.0f, 0.5f);
+            ui.SliderField(Tr("Shore Width"), &r.shoreWidth, 0.001f, 0.1f);
             ui.SliderField(Tr("Bare Earth"), &r.bareEarth, -1.0f, 1.0f);
             const auto layerField = [&](const char* label, int8_t& layer)
             {
@@ -1243,6 +1244,17 @@ private:
         }
         ui.Hint(Tr("How far ledges and lumps of rock stand out of steep ground, in its light and its colour. 0 for "
                    "smooth faces. Baked into the ground, so it costs nothing to draw."));
+        float gullies = m_Source.gullies;
+        if (ui.SliderField(Tr("Gullies"), &gullies, 0.0f, 2.0f))
+        {
+            TerrainSource after = m_Source;
+            after.gullies = gullies;
+            Change(Tr("Change how worn a terrain's slopes are"), projectPath, relative, m_Bytes, after);
+            m_Loaded.clear();
+        }
+        ui.Hint(Tr("How worn the slopes are by water: gullies down them and ridges between, finer than the mesh, in "
+                   "the ground's light and shade, so mountains far off have their shape. Its outline stays as it is. "
+                   "0 for none. Baked into the ground, so it costs nothing to draw; it adds a few seconds to a bake."));
     }
 
     void DrawMasks(const std::string& projectPath, const std::string& relative)
@@ -1473,10 +1485,11 @@ public:
 "masks":{"type":"array","items":{"type":"string"},"description":"Names of empty masks to add, for terrain_mask and the Mask brush"},
 "patches":{"type":"number","description":"0 to 2: how patchy the ground's colour is (1 as a meadow is, 0 one colour a layer)"},
 "crags":{"type":"number","description":"0 to 2: how far ledges and lumps of rock stand out of steep ground (0 smooth faces)"},
+"gullies":{"type":"number","description":"0 to 2: how worn the slopes are by water, in their light and shade (0 none)"},
 "peakSlope":{"type":"number","description":"Degrees: no summit stays steeper (0: as made)"},
 "peakRadius":{"type":"number","description":"Metres: no summit stays sharper at its top than a dome of this radius (0: as made)"},
 "generator":{"type":"object","description":"seed, mountains, features, warp, erosion, erodeSteps"},
-"rules":{"type":"object","description":"snowLine, shoreLine, bareEarth, and the layer each lays: ground, earth, rock, snow, sand (-1 none)"}},
+"rules":{"type":"object","description":"snowLine, shoreLine, shoreWidth (how far above the shore line sand fades, of the height), bareEarth, and the layer each lays: ground, earth, rock, snow, sand (-1 none)"}},
 "required":["path"]})JSON";
     }
 
@@ -1495,6 +1508,7 @@ public:
         s.height = args.value("height", s.height);
         s.patches = args.value("patches", s.patches);
         s.crags = args.value("crags", s.crags);
+        s.gullies = args.value("gullies", s.gullies);
         if (args.contains("layers") && args["layers"].is_array() && !args["layers"].empty())
         {
             s.layers.clear();
@@ -1527,6 +1541,7 @@ public:
         {
             s.rules.snowLine = r->value("snowLine", s.rules.snowLine);
             s.rules.shoreLine = r->value("shoreLine", s.rules.shoreLine);
+            s.rules.shoreWidth = r->value("shoreWidth", s.rules.shoreWidth);
             s.rules.bareEarth = r->value("bareEarth", s.rules.bareEarth);
             s.rules.ground = static_cast<int8_t>(r->value("ground", static_cast<int>(s.rules.ground)));
             s.rules.earth = static_cast<int8_t>(r->value("earth", static_cast<int>(s.rules.earth)));
@@ -1660,6 +1675,129 @@ public:
 
 REGISTER_EDITOR(WearTerrainPeaksTool)
 
+class TerrainPaintTool : public CliTool
+{
+public:
+    const char* GetToolName() const override { return "terrain_paint"; }
+    const char* GetToolDescription() const override
+    {
+        return "Paint a layer of a .terrain file along a line through `points`, as the Paint brush does: a "
+               "path, a clearing round one place (one point). The layer rises to `value` across the middle of "
+               "the line's width and fades to its edge; the others give way, so a texel's layers still add up.";
+    }
+    const char* GetInputSchema() const override
+    {
+        return R"JSON({"type":"object","properties":{
+"path":{"type":"string","description":"Project-relative, e.g. assets/terrains/ground.terrain"},
+"layer":{"type":"integer","description":"The layer painted, from 0"},
+"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"[x, z] each, metres from the terrain's middle; the line runs through them in order"},
+"radius":{"type":"number","description":"Half the line's width in metres; its outer half fades"},
+"value":{"type":"number","description":"0 to 1: how much of the layer lies along the middle (default 1)"}},
+"required":["path","layer","points","radius"]})JSON";
+    }
+
+    bool Run(const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
+             std::string& error) override
+    {
+        const json args = json::parse(argsJson.empty() ? "{}" : argsJson, nullptr, false);
+        if (!args.is_object() || !args.contains("path") || !args.contains("points") || !args["points"].is_array() ||
+            args["points"].empty())
+        {
+            error = "needs a path, a layer, points and a radius";
+            return false;
+        }
+        const std::string relative = args["path"].get<std::string>();
+        TerrainSource s;
+        if (!LoadSource((fs::path(context.projectPath) / relative).string(), s, error))
+        {
+            return false;
+        }
+        const int layers = s.LayerCount();
+        const int layer = args.value("layer", 0);
+        if (layer < 0 || layer >= layers)
+        {
+            error = "the terrain has " + std::to_string(layers) + " layers";
+            return false;
+        }
+        std::vector<Deki::Vector2> points;
+        for (const json& p : args["points"])
+        {
+            if (p.is_array() && p.size() >= 2)
+            {
+                points.emplace_back(p[0].get<float>(), p[1].get<float>());
+            }
+        }
+        const float radius = std::max(args.value("radius", 4.0f), 0.1f);
+        const float value = std::clamp(args.value("value", 1.0f), 0.0f, 1.0f) * 255.0f;
+        // How far a place is from the line.
+        const auto away = [&](float x, float z)
+        {
+            float best = 1e30f;
+            for (size_t i = 0; i < points.size(); ++i)
+            {
+                const Deki::Vector2 a = points[i];
+                const Deki::Vector2 b = points[i + 1 < points.size() ? i + 1 : i];
+                const float abx = b.x - a.x, abz = b.y - a.y;
+                const float length = abx * abx + abz * abz;
+                const float t =
+                    length > 0.0f ? std::clamp(((x - a.x) * abx + (z - a.y) * abz) / length, 0.0f, 1.0f) : 0.0f;
+                const float dx = x - (a.x + abx * t), dz = z - (a.y + abz * t);
+                best = std::min(best, dx * dx + dz * dz);
+            }
+            return std::sqrt(best);
+        };
+        const int side = s.weightSide;
+        const float texel = s.size / static_cast<float>(side - 1);
+        const float half = s.size * 0.5f;
+        int changed = 0;
+        for (int z = 0; z < side; ++z)
+        {
+            for (int x = 0; x < side; ++x)
+            {
+                const float d =
+                    away(static_cast<float>(x) * texel - half, static_cast<float>(z) * texel - half) / radius;
+                if (d >= 1.0f)
+                {
+                    continue;
+                }
+                // Whole across the middle half, then easing out.
+                const float t = std::clamp((1.0f - d) * 2.0f, 0.0f, 1.0f);
+                const float k = t * t * (3.0f - 2.0f * t);
+                uint8_t* w = &s.weights[(static_cast<size_t>(z) * side + x) * layers];
+                const float mine = std::max(static_cast<float>(w[layer]), value * k);
+                if (mine <= static_cast<float>(w[layer]))
+                {
+                    continue;
+                }
+                // The layer up, the others down in proportion: the texel's sum stays 255.
+                float others = 0.0f;
+                for (int l = 0; l < layers; ++l)
+                {
+                    others += l == layer ? 0.0f : w[l];
+                }
+                const float scale = others > 0.0f ? (255.0f - mine) / others : 0.0f;
+                for (int l = 0; l < layers; ++l)
+                {
+                    w[l] = l == layer ? static_cast<uint8_t>(mine + 0.5f)
+                                      : static_cast<uint8_t>(std::clamp(w[l] * scale + 0.5f, 0.0f, 255.0f));
+                }
+                ++changed;
+            }
+        }
+        if (!SaveSource(context.projectPath, relative, s))
+        {
+            error = "could not write " + relative;
+            return false;
+        }
+        if (context.refreshAsset)
+        {
+            context.refreshAsset(relative);
+        }
+        resultJson = json{ { "path", relative }, { "texels", changed } }.dump();
+        return true;
+    }
+};
+
 class TerrainMaskTool : public CliTool
 {
 public:
@@ -1768,6 +1906,7 @@ public:
 };
 
 REGISTER_EDITOR(TerrainMaskTool)
+REGISTER_EDITOR(TerrainPaintTool)
 
 class TerrainAtTool : public CliTool
 {

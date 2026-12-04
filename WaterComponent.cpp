@@ -32,6 +32,24 @@ constexpr int kParts = 3;
 constexpr float kFilm = 0.18f;
 // The deepest the bed's image tells apart, in metres, and its most texels to a side.
 constexpr float kDeepest = 16.0f;
+// The bed image's alpha at the water line: under it, how high the ground
+// stands above the water, up to kDryRange metres; over it, the square root of
+// how deep the water is, to kDeepest. With the dry ground all at 0, the shore
+// between two texels was cut along the image's rows and columns in steps.
+constexpr uint8_t kWaterLine = 16;
+constexpr float kDryRange = 0.5f;
+
+// The bed image's alpha for water `depth` metres deep (the ground's height
+// above it, negative): water.shader's DepthOf the other way.
+uint8_t DepthByte(float depth)
+{
+    if (depth <= 0.0f)
+    {
+        return static_cast<uint8_t>((1.0f - std::min(-depth / kDryRange, 1.0f)) * kWaterLine + 0.5f);
+    }
+    const float root = std::sqrt(std::min(depth, kDeepest) / kDeepest);
+    return static_cast<uint8_t>(kWaterLine + root * (255.0f - kWaterLine) + 0.5f);
+}
 // The ripples' image: its side, a power of two.
 constexpr int kWaveShift = 7;
 constexpr int kWaveSide = 1 << kWaveShift;
@@ -161,10 +179,8 @@ bool WaterComponent::BuildParts(float solidFrom)
     float* xs = m_Lines.Data();
     float* zs = xs + kMostWaterLines;
     const int side = known ? static_cast<int>(m_Bed.width) : 0;
-    const auto rootOf = [](float depth)
-    { return static_cast<uint8_t>(std::min(std::sqrt(std::max(depth, 0.0f) / kDeepest), 1.0f) * 255.0f); };
-    const uint8_t solidRoot = rootOf(solidFrom);
-    const uint8_t filmRoot = static_cast<uint8_t>(std::min(rootOf(kFilm) + 1, 255));
+    const uint8_t solidRoot = DepthByte(solidFrom);
+    const uint8_t filmRoot = static_cast<uint8_t>(std::min(DepthByte(kFilm) + 1, 255));
     // Over the ground, a cell about two texels of the bed, so the film along
     // the shore is no wider than the shore (WaterGrid.h); off it, cells
     // doubling to the sheet's edges. Fewer over the ground while the corners
@@ -224,7 +240,7 @@ bool WaterComponent::BuildParts(float solidFrom)
                     most = std::max(most, row[tx * 4]);
                 }
             }
-            if (most == 0)
+            if (most <= kWaterLine)
             {
                 return -1;
             }
@@ -523,10 +539,9 @@ void WaterComponent::RefreshBed()
             {
                 const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(side);
                 const float gx = (u - 0.5f) * heights.size;
+                // The square root of the depth, so the shallows, where it
+                // matters, are told apart finely (DepthByte).
                 const float depth = level - heights.Sample(gx, gz);
-                // The square root, so the shallows, where it matters, are
-                // told apart finely.
-                const float root = std::sqrt(std::min(std::max(depth, 0.0f), kDeepest) / kDeepest);
                 uint8_t* texel = m_BedPixels.Data() + (static_cast<size_t>(z) * side + x) * 4;
                 float rgb[3];
                 if (!asset->ColourAt(gx, gz, rgb))
@@ -539,7 +554,7 @@ void WaterComponent::RefreshBed()
                 {
                     texel[ch] = static_cast<uint8_t>(std::min(rgb[ch] * 255.0f + 0.5f, 255.0f));
                 }
-                texel[3] = static_cast<uint8_t>(root * 255.0f + 0.5f);
+                texel[3] = DepthByte(depth);
             }
         }
         m_Bed = Deki3D::Texture3D{};
@@ -614,19 +629,20 @@ const Deki3D::Mesh3D* WaterComponent::ProvideMesh()
             mesh->shader.ptr = nullptr;
             mesh->shader.loadAttempted = false;
         }
-        // uVariant: the part (its low two bits) and what it reflects (the
-        // next two: 1 the mirror image, 2 the frame before, 3 the probe, 0
-        // the sky), written into each part's program, so a program holds
+        // uVariant: the part and three times what it reflects (1 the mirror
+        // image, 2 the frame before, 3 the probe, 4 nothing, 0 the sky),
+        // 0 to 14, written into each part's program, so a program holds
         // only its own reflection's way through water.shader. Carried as a
         // uniform, the screen reflection's steps alone made a small GPU's
         // program for every water twice as heavy.
         const uint8_t reflects = reflection == WaterReflection::Mirror   ? 1
                                  : reflection == WaterReflection::Screen ? 2
                                  : reflection == WaterReflection::Probe  ? 3
+                                 : reflection == WaterReflection::None   ? 4
                                                                          : 0;
         for (uint16_t part = 0; part < kParts; ++part)
         {
-            m_Materials[part].shaderVariant = static_cast<uint8_t>(part | reflects << 2);
+            m_Materials[part].shaderVariant = static_cast<uint8_t>(part + kParts * reflects);
         }
         // uParams: how rough, how long a ripple is, and 1 when stylized.
         // uColor: its colour.

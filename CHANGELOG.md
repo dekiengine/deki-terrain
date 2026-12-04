@@ -6,6 +6,23 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Added
+- **Mountain Shadows**, on the Terrain: mountains cast their shadows on
+  the ground at any distance, from a horizon map baked with the terrain
+  (how high the ground rises round each place, four ways), for one more
+  read a pixel. The light can move.
+- **Gullies**, in the Terrain editor: slopes worn by water in the shape
+  map, finer than the mesh, 0 to 2. `ErodeHeights` wears any heights the
+  same at any resolution, size and height.
+- **Shore Width**, in the Terrain editor: how far above the shore line
+  sand fades out.
+- **The ground's photos no longer show their repeats in rows.**
+  terrain.shader splits the ground into wavy patches about 12 m across,
+  each with the photo mirrored and shifted its own way, blended into the
+  next at their edge with the lighter copy taking over first, so the edge
+  keeps the photo's contrast. A pixel reads one copy away from a patch's
+  edge and two at it. The Mesh's Shader Params Z sets the patches' size in
+  metres (0: 12); below 0 turns it off. On a Mali-G31 the one-layer path
+  goes from 22 to 30 arithmetic cycles a pixel (Arm's offline compiler).
 - **Reflection, on the Water**: Mirror (as before, the scene drawn once more
   for it), Screen, Probe, or Off. Probe reads deki-3d's reflection probe:
   the scene round the water, drawn small now and then, for one read a
@@ -41,6 +58,11 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   before.
 
 ### Fixed
+- **The day runs fast without the frame rate falling as far**: with
+  Mountain Shadows on, the ground is left out of the sun's far shadow map
+  (deki-3d), as the mountains' own shadows darken it that far already. The
+  ground was most of what that map drew each time the sun moved: on the
+  RG40XX H, with the walk camera's fast day, 20 fps became 24.
 - **No sun in the water behind a hill**: the sun's glint showed where the
   mirrored line of sight met the sun even when the mirror showed a hill
   there. It now shows only where the mirror shows the sky.

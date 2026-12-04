@@ -13,6 +13,8 @@
 //                  LayersAt and ColourAt: the mesh's are piece by piece
 //   the shape map  which way the ground faces and its shade, finer than the
 //                  mesh far off has them (TerrainTextures.h's BuildShapeMap)
+//   the horizons   how high the ground round each place rises, four ways,
+//                  for its mountains' shadows (BuildHorizonMap)
 //   the layer textures  each layer's photo against its average, an array a
 //                  shader reads a layer by its number (BuildLayerTextures)
 //   the holes      where the ground is open, as coverage (ALPHA8: 0 open),
@@ -45,10 +47,10 @@
 namespace DekiTerrain
 {
 
-// 10: the layer textures; 9: layers on the corners, a shape map, no grain; 8: masks; 7: patches in the ground
+// 11: the horizon map; 10: the layer textures; 9: layers on the corners, a shape map, no grain; 8: masks; 7: patches in the ground
 // map; 6: grain against the brightness round it; 5: no skirts; 4: pieces own their corners; 3: past four layers;
 // 2: the hole mask, pieces' holeEdge
-constexpr uint32_t kTerrainAssetVersion = 10;
+constexpr uint32_t kTerrainAssetVersion = 11;
 
 /// One image of a baked terrain, as it is stored.
 struct TerrainImageHeader
@@ -84,6 +86,7 @@ struct TerrainAssetHeader
     // The layer textures: layerCount images of `width` a side, one below
     // the other; empty when there are none.
     TerrainImageHeader layers;
+    TerrainImageHeader horizons;  // the horizon map; empty when it was not made
     // The masks: their names, kMaskNameChars each, then maskSide x maskSide
     // bytes each.
     int32_t maskCount = 0;
@@ -110,6 +113,9 @@ public:
     /// Takes the ground's coverage, `side` a side, a byte a texel, 0 where
     /// it is open (ALPHA8).
     void AdoptHoles(Deki::Buffer<uint8_t>&& coverage, int32_t side);
+    /// Takes the horizon map, kHorizonMapSide a side, as BuildHorizonMap
+    /// makes it.
+    void AdoptHorizons(Deki::Buffer<uint8_t>&& horizons);
     /// Takes the layer textures: `count` RGBA8888 images of
     /// kLayerTextureSide a side, one below the other, as BuildLayerTextures
     /// makes them.
@@ -135,6 +141,7 @@ public:
     /// The images as the GPU takes them; Valid() is false for a missing one.
     const Deki3D::Texture3D& ShapeMap() const { return m_ShapeTexture; }
     const Deki3D::Texture3D& Holes() const { return m_HolesTexture; }
+    const Deki3D::Texture3D& Horizons() const { return m_HorizonsTexture; }
     /// Each layer's photo, an image a layer (Texture3D::layers), for a
     /// shader's uTextureArray.
     const Deki3D::Texture3D& LayerTextures() const { return m_LayersTexture; }
@@ -187,8 +194,10 @@ private:
     Image m_Shape;
     Image m_Holes;
     Image m_Layers;
+    Image m_Horizons;
     Deki3D::Texture3D m_ShapeTexture;
     Deki3D::Texture3D m_HolesTexture;
+    Deki3D::Texture3D m_HorizonsTexture;
     Deki3D::Texture3D m_LayersTexture;
     char m_MaskNames[kMaxTerrainMasks][kMaskNameChars] = {};
     Deki::Buffer<uint8_t> m_Masks;  // m_MaskCount of m_MaskSide a side

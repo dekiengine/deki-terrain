@@ -140,6 +140,15 @@ DEKI_TERRAIN_API bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& o
 /// there is no memory for it.
 DEKI_TERRAIN_API bool WearPeaks(float* heights, int32_t resolution, float size, float steepest, float radius);
 
+/// Wears `heights`, `resolution` x `resolution` across `size`, as water
+/// does: `droplets` droplets, each running `steps` cells downhill, carrying
+/// soil away and laying it down where they slow (GenerateHeights' erosion).
+/// It wears the same at any resolution, size and height; the outermost cells
+/// keep their heights, as droplets running off the edge would dig along it.
+/// False when there is no memory for it.
+DEKI_TERRAIN_API bool ErodeHeights(float* heights, int32_t resolution, float size, int32_t droplets, int32_t steps,
+                                   int32_t seed);
+
 /// The mesh that draws `heights`, its colours grey shade until
 /// PaintTerrainMesh. `holes`, when given, is a byte a cell
 /// ((resolution - 1) to a side, row by row), non-zero for a cell left out: a

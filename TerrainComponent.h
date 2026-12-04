@@ -50,10 +50,16 @@ public:
     DEKI_EXPORT
     TerrainDetail detail = TerrainDetail::Medium;
 
+    DEKI_TOOLTIP("Mountains cast their shadows on the ground at any distance, where the sun or the moon is behind "
+                 "them and the Mesh's Shader is the terrain's: one more image read for every pixel of ground. Off, "
+                 "the ground is shadowed only as far as the sun's shadow maps reach.")
+    DEKI_EXPORT
+    bool mountainShadows = true;
+
     DEKI_GROUP("Shader")
     DEKI_TOOLTIP("A texture of your own for the Mesh's shader, as uTexture3. The terrain gives the shader uTexture1, "
-                 "its shape map, uTextureArray, each layer's photo, and each corner's layers as f.data0 and f.data1, "
-                 "a share each.")
+                 "its shape map, uTexture2, its horizons, uTextureArray, each layer's photo, and each corner's "
+                 "layers as f.data0 and f.data1, a share each.")
     DEKI_EXPORT
     Deki::AssetRef<Deki2D::Sprite> shaderTexture3;
 

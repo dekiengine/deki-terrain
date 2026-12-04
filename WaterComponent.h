@@ -30,6 +30,7 @@ enum class WaterReflection : uint8_t
     Screen = 1,  // read from the frame already drawn: no second drawing, only what is on the screen
     Off = 2,     // nothing drawn for it: a painted sky and a darker band under the far shore
     Probe = 3,   // the scene round the water, drawn small now and then: one read a pixel, from any angle
+    None = 4,    // nothing, not even the sun: only its own colour, the cheapest
 };
 
 /// A sheet of water: a lake, a pond, the sea. It lies level at its object's
@@ -90,8 +91,9 @@ public:
                  "screen, the sky's colour where nothing is, and what stands right at the water a little off. "
                  "Off: nothing drawn for it, for nothing: a painted sky, a darker band under the far shore and more of "
                  "its own deep colour. Probe: the scene round the water, drawn small now and then from "
-                 "above its middle, for one read a pixel: the cheapest, from any angle, though what stands near the "
-                 "water does not line up with it exactly and the trees do not sway in it.")
+                 "above its middle, for one read a pixel: from any angle, though what stands near the "
+                 "water does not line up with it exactly and the trees do not sway in it. None: nothing, not even "
+                 "the sun's glint: only its own colour and the bed through it, the cheapest of all.")
     DEKI_EXPORT
     WaterReflection reflection = WaterReflection::Mirror;
 

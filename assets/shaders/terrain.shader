@@ -17,6 +17,11 @@
 //              is at i / 1023 of the ground, as a corner's u is. Finer
 //              than a piece of the mesh far off is, so the ground is lit the
 //              same at any distance
+//   uTexture2  the horizon map: how high the ground round each place rises
+//              looking along +x (r), +z (g), -x (b) and -z (a), as the sine
+//              of the steepest angle up to it, stored as its square root
+//              (TerrainTextures.h's BuildHorizonMap; uTextures bit 1 says it
+//              is there: the Terrain's Mountain Shadows)
 //   uTextureArray  each layer's photo, an image a layer by its number,
 //              against the photo's own average colour, halved: 0.5 where it
 //              is its average (uTextures bit 6 says it is there)
@@ -28,6 +33,9 @@
 //              layers' colours and the shape map's light alone, 1 with each
 //              layer's photo close by, 2 with the photos' relief as well
 //   uParams.x  how many units a photo spans on the ground (0: 6)
+//   uParams.z  how far across the patches are where a photo is shifted, so
+//              its repeats do not line up, in metres (0: 12; under 0 never:
+//              the photo repeats as it is)
 //
 // A pixel reads one photo, two near the wavy edge where layers meet, and
 // none far off, so the one-core GPU of a small handheld keeps up. Its
@@ -47,14 +55,56 @@ static const float kSharper = -0.8;     // mip levels finer the photos are read,
 static const float kBumpReach = 0.05;   // how far towards the light a photo is read again for its relief, in metres
 static const float kBump = 1.4;         // how much a photo's relief turns the strongest light
 static const float kWetAbove = 0.22;    // how far above the scene's water the ground is wet, in metres
+static const float kHorizonSide = 512.0;  // TerrainTextures.h's kHorizonMapSide
+// The photos' copies (PhotoCopies): how far across the layer pick's blobs
+// are (TerrainTextures.cpp's kPickMetres), how far across the patches each
+// copy fills are when uParams.z is 0, in metres, how many copies there are,
+// how much of a patch, at its edge, blends into the next, and how much
+// the lighter copy leads there.
+static const float kPickMetres = 3.0;
+static const float kCopyMetres = 12.0;
+static const float kCopies = 4.0;
+static const float kCopyBlend = 0.3;
+static const float kCopyContrast = 3.0;
+static const float kDusk = 0.03;        // the sine of the angle over which a light goes behind a mountain
+// How far round the eye the sun's shadow maps shade the ground, in metres
+// (deki-3d's Mesh3DPass.cpp: the near map 150, the far one 600), and over
+// how much the horizon map takes over before that.
+static const float kNearMapReach = 150.0;
+static const float kFarMapReach = 600.0;
+static const float kMapsHandOver = 100.0;
+
+// How much of a directional light coming from `toward` (world space, unit)
+// the mountains round the pixel at `uv`, `away` from the eye, leave it, 0
+// to 1, from the horizon map: its four ways weighed by how the light lies
+// between them. 1 without the map, and where the shadow maps have the
+// ground's own shadow: the map is read only past them.
+half SeenOverHorizon(float2 uv, float3 toward, float away)
+{
+    const float maps = uShadowMaps == 3 ? kFarMapReach : (uShadowMaps > 0 ? kNearMapReach : 0.0);
+    const float past = saturate((away - maps + kMapsHandOver) / kMapsHandOver);
+    if ((uTextures & 2) == 0 || past <= 0.0)
+    {
+        return half(1.0);
+    }
+    // In the terrain's own space, which the map's ways are of.
+    const float3 own = mul(toward, (float3x3)uNormalMatrix);
+    const float4 ways = max(float4(own.x, own.z, -own.x, -own.z), 0.0) / max(abs(own.x) + abs(own.z), 1e-4);
+    const float2 at = (uv * (kHorizonSide - 1.0) + 0.5) / kHorizonSide;
+    // Its finest level: read only by some pixels, it has no level of its own.
+    half horizon = dot(half4(uTexture2.SampleLevel(uTexture2Sampler, at, 0.0)), half4(ways));
+    horizon *= horizon;
+    return lerp(half(1.0), smoothstep(horizon - half(kDusk), horizon + half(kDusk), half(own.y)), half(past));
+}
 
 // The light on ground facing `n`. Vertex lit, the shading model's light from
 // the corners, with the strongest light's share there swapped for its share
 // here from the shape map's normal: the small rises and dips catch the sun
 // as the finest ground would, whatever level of detail draws it, and the
-// GPU works out one light a pixel rather than every one. Lit any other way,
-// the shading model's light as it is.
-half3 GroundLight(Fragment f, half3 n, half relief)
+// GPU works out one light a pixel rather than every one. Behind a mountain
+// (SeenOverHorizon) its share there is taken away. Lit any other way, the
+// shading model's light as it is.
+half3 GroundLight(Fragment f, half3 n, half relief, float away)
 {
     half3 light = f.light;
     if (uShading != 1 || uHasNormals == 0)
@@ -66,9 +116,10 @@ half3 GroundLight(Fragment f, half3 n, half relief)
     if (uLightCount > 0 && uLightPosition[0].w < 0.5)
     {
         const half3 toward = half3(-uLightDirection[0].xyz);
+        const half seen = SeenOverHorizon(f.uv, -uLightDirection[0].xyz, away);
         // The photos' relief with it: where the ground's fine detail rises
         // away from the light it is darker, where it faces it lighter.
-        const half change = max(dot(n, toward), half(0.0)) - max(dot(f.normal, toward), half(0.0)) + relief;
+        const half change = (Facing(dot(n, toward)) + relief) * seen - Facing(dot(f.normal, toward));
         // In its shadow, if it casts one, as much as reaches here, from the
         // shading model rather than a shadow read of its own (the clouds'
         // shade in); without a shadow, under the clouds' shade.
@@ -98,10 +149,80 @@ float PhotoLevel(float2 laid)
     return 0.5 * log2(max(max(dot(across, across), dot(down, down)), 1e-8)) + kSharper;
 }
 
-// Layer `layer`'s photo at `laid`, at mip level `level` (PhotoLevel).
-half3 LayerPhoto(float2 laid, float layer, float level)
+// Where a pixel reads the photos, here (`first`) and a step towards the
+// strongest light (`firstThere`), and where it reads the next copy of them
+// (`second`, `secondThere`), blended towards it by `blend`.
+struct Copies
 {
-    return half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(laid, layer), level).rgb);
+    float2 first;
+    float2 firstThere;
+    float2 second;
+    float2 secondThere;
+    half blend;
+};
+
+// Copy `which` of the photo laid at `laid`, here and a step `toward` the
+// strongest light from it: the photo mirrored either way or both, and
+// shifted. The shifts and mirrors step by the golden ratio and its kin, as
+// far apart as they can be; copy 0 is the photo as it is.
+void Copy(float which, float2 laid, float2 toward, out float2 here, out float2 there)
+{
+    const float2 mirror = 1.0 - 2.0 * step(0.5, frac(which * float2(0.569840, 0.432015)));
+    here = laid * mirror + frac(which * float2(0.618034, 0.754878));
+    there = here + toward * mirror;
+}
+
+// A photo laid again and again shows its repeats in rows from afar. So the
+// ground is split into patches, each with its own copy of the photo, blended
+// into the next at their edge: the patches are bands of the layer pick's
+// noise, read again magnified so its blobs are `metres` across, so they are
+// wavy and never in rows. A pixel away from a patch's edge reads one copy,
+// and works out only that one. Worked out once a pixel, for every layer.
+Copies PhotoCopies(float2 at, float2 laid, float2 toward, float metres)
+{
+    Copies copies;
+    copies.first = laid;
+    copies.firstThere = laid + toward;
+    copies.second = copies.first;
+    copies.secondThere = copies.firstThere;
+    copies.blend = half(0.0);
+    if (metres < 0.0)
+    {
+        return copies;
+    }
+    const float scale = kPickMetres / (metres > 0.0 ? metres : kCopyMetres);
+    // Somewhere else on the map than the pick itself, so the two do not
+    // follow each other.
+    const float noise = uTexture1.SampleLevel(uTexture1Sampler, at * scale + 0.37, 0.0).a;
+    const float band = noise * kCopies;
+    const float which = floor(band);
+    copies.blend = half(smoothstep(1.0 - kCopyBlend, 1.0, band - which));
+    Copy(which, laid, toward, copies.first, copies.firstThere);
+    if (copies.blend > half(0.0))
+    {
+        Copy(which + 1.0, laid, toward, copies.second, copies.secondThere);
+    }
+    return copies;
+}
+
+// Layer `layer`'s photo at `first`, blended towards it at `second` by
+// `blend`, at mip level `level` (PhotoLevel). Where two copies meet, the
+// lighter, as what stands higher, takes over first, so the edge keeps the
+// photos' contrast rather than a faded mix of both.
+half3 LayerPhoto(float2 first, float2 second, half blend, float layer, float level)
+{
+    half3 read = half3(0.0h, 0.0h, 0.0h);
+    if (blend < half(1.0))
+    {
+        read = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(first, layer), level).rgb);
+    }
+    if (blend > half(0.0))
+    {
+        const half3 next = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(second, layer), level).rgb);
+        const half lead = (Brightness(next) - Brightness(read)) * half(kCopyContrast) * blend * (half(1.0) - blend) * half(4.0);
+        read = lerp(read, next, saturate(blend + lead));
+    }
+    return read;
 }
 
 // How much of each layer's photo a pixel draws: layer 0 in low.x, layer 7
@@ -147,19 +268,19 @@ LayerWeights WeighLayers(half4 low, half4 high, half pick)
 
 // Adds layer `layer`'s photo by `weight`, when it has any, and its relief
 // when `bumps`: its brightness, which stands in for height, here against a
-// step towards the strongest light at `there`. Each layer's own relief, by
+// step towards the strongest light (`copies`' there). Each layer's own relief, by
 // the same weight as its photo: the blended photo against one layer's a step
 // away read as a bump along every edge between layers, a bright band.
-void AddLayer(half weight, float layer, float2 laid, float2 there, float level, bool bumps, inout half3 photo,
+void AddLayer(half weight, float layer, Copies copies, float level, bool bumps, inout half3 photo,
               inout half relief)
 {
     if (weight > half(0.0))
     {
-        const half3 read = LayerPhoto(laid, layer, level);
+        const half3 read = LayerPhoto(copies.first, copies.second, copies.blend, layer, level);
         photo += read * weight;
         if (bumps)
         {
-            relief += (Brightness(read) - Brightness(LayerPhoto(there, layer, level))) * weight;
+            relief += (Brightness(read) - Brightness(LayerPhoto(copies.firstThere, copies.secondThere, copies.blend, layer, level))) * weight;
         }
     }
 }
@@ -200,8 +321,9 @@ float4 Shade(Fragment f)
     if (uVariant != 0 && (uTextures & 64) != 0 && away < kDetailFar)
     {
         const LayerWeights weights = WeighLayers(f.data0, f.data1, shape.a);
-        const float2 there = laid + -uLightDirection[0].xz * (kBumpReach / span);
+        const float2 toward = -uLightDirection[0].xz * (kBumpReach / span);
         const bool bumps = uVariant == 2;
+        const Copies copies = PhotoCopies(at, laid, toward, uParams.z);
         photo = half3(0.0h, 0.0h, 0.0h);
         const half4 most = max(weights.low, weights.high);
         // In half a weight of 1 can come out a little under it.
@@ -211,18 +333,18 @@ float4 Shade(Fragment f)
             // its weight is 1 and the others 0.
             const half layer = dot(weights.low, half4(0.0h, 1.0h, 2.0h, 3.0h)) +
                                dot(weights.high, half4(4.0h, 5.0h, 6.0h, 7.0h));
-            AddLayer(half(1.0), float(round(layer)), laid, there, level, bumps, photo, relief);
+            AddLayer(half(1.0), float(round(layer)), copies, level, bumps, photo, relief);
         }
         else
         {
-            AddLayer(weights.low.x, 0.0, laid, there, level, bumps, photo, relief);
-            AddLayer(weights.low.y, 1.0, laid, there, level, bumps, photo, relief);
-            AddLayer(weights.low.z, 2.0, laid, there, level, bumps, photo, relief);
-            AddLayer(weights.low.w, 3.0, laid, there, level, bumps, photo, relief);
-            AddLayer(weights.high.x, 4.0, laid, there, level, bumps, photo, relief);
-            AddLayer(weights.high.y, 5.0, laid, there, level, bumps, photo, relief);
-            AddLayer(weights.high.z, 6.0, laid, there, level, bumps, photo, relief);
-            AddLayer(weights.high.w, 7.0, laid, there, level, bumps, photo, relief);
+            AddLayer(weights.low.x, 0.0, copies, level, bumps, photo, relief);
+            AddLayer(weights.low.y, 1.0, copies, level, bumps, photo, relief);
+            AddLayer(weights.low.z, 2.0, copies, level, bumps, photo, relief);
+            AddLayer(weights.low.w, 3.0, copies, level, bumps, photo, relief);
+            AddLayer(weights.high.x, 4.0, copies, level, bumps, photo, relief);
+            AddLayer(weights.high.y, 5.0, copies, level, bumps, photo, relief);
+            AddLayer(weights.high.z, 6.0, copies, level, bumps, photo, relief);
+            AddLayer(weights.high.w, 7.0, copies, level, bumps, photo, relief);
         }
         // Far off it fades to the layers' colours alone.
         const half far = half(smoothstep(kDetailNear, kDetailFar, away));
@@ -242,5 +364,5 @@ float4 Shade(Fragment f)
     // ground's patches and shade.
     const half3 ground = f.albedo.rgb * (shape.b * half(kShadeRange * 2.0)) * photo;
     const half3 albedo = SnowOn(ground, SnowLevel(n) * dry, Brightness(photo));
-    return float4(albedo * GroundLight(f, n, relief) * (half(1.0) - half(0.32) * wet), 1.0);
+    return float4(albedo * GroundLight(f, n, relief, away) * (half(1.0) - half(0.32) * wet), 1.0);
 }

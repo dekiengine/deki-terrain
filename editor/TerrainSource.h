@@ -60,6 +60,9 @@ struct TerrainSource
     // (GroundSpec's patches and crags): 0 to 2, 1 as nature has them.
     float patches = 1.0f;
     float crags = 1.0f;
+    // How worn its slopes are by water in its light (GroundSpec's gullies):
+    // 0 to 2, 0 for none.
+    float gullies = 0.0f;
     std::vector<TerrainLayer> layers = std::vector<TerrainLayer>(4);
     int32_t weightSide = 512;
     std::vector<uint16_t> heights;  // resolution x resolution

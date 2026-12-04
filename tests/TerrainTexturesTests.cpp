@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -363,8 +364,54 @@ TEST(TerrainFiles, ABakedTerrainLoadsAsItWasBaked)
         EXPECT_FLOAT_EQ(after[layer], before[layer]);
     }
 
+    ASSERT_TRUE(baked.Horizons().Valid());
+    ASSERT_TRUE(loaded.Horizons().Valid());
+    EXPECT_EQ(std::memcmp(loaded.Horizons().pixels, baked.Horizons().pixels,
+                          static_cast<size_t>(kHorizonMapSide) * kHorizonMapSide * 4),
+              0);
+
     file.Data()[0] = 'X';
     EXPECT_FALSE(loaded.LoadFromMemory(file.Data(), file.Count()));
+}
+
+TEST(TerrainTextures, AWallStandsAboveTheHorizonOnItsOwnSideOnly)
+{
+    // Flat ground 100 across, with a wall 10 high along its +x edge.
+    TerrainHeights ground;
+    ground.resolution = 65;
+    ground.size = 100.0f;
+    ASSERT_TRUE(ground.heights.Allocate(65 * 65, Deki::Memory::External));
+    for (int z = 0; z < 65; ++z)
+    {
+        for (int x = 0; x < 65; ++x)
+        {
+            ground.heights[static_cast<size_t>(z) * 65 + x] = x >= 63 ? 10.0f : 0.0f;
+        }
+    }
+    Deki::Buffer<uint8_t> map;
+    ASSERT_TRUE(BuildHorizonMap(ground, map));
+    ASSERT_EQ(map.Count(), static_cast<size_t>(kHorizonMapSide) * kHorizonMapSide * 4);
+    const auto sine = [&](int x, int y, int way)
+    {
+        const float stored = map[(static_cast<size_t>(y) * kHorizonMapSide + x) * 4 + way] / 255.0f;
+        return stored * stored;
+    };
+    // In the middle, 50 from the wall's top 10 up: looking along +x it
+    // stands at about 11 degrees; the other ways see flat ground.
+    const int middle = kHorizonMapSide / 2;
+    EXPECT_NEAR(sine(middle, middle, 0), 10.0f / std::sqrt(10.0f * 10.0f + 48.4f * 48.4f), 0.02f);
+    EXPECT_EQ(sine(middle, middle, 1), 0.0f);
+    EXPECT_EQ(sine(middle, middle, 2), 0.0f);
+    EXPECT_EQ(sine(middle, middle, 3), 0.0f);
+    // Nearer the wall it stands higher.
+    EXPECT_GT(sine(kHorizonMapSide * 3 / 4, middle, 0), sine(middle, middle, 0));
+}
+
+TEST(TerrainTextures, NoHeightsMakeNoHorizonMap)
+{
+    TerrainHeights none;
+    Deki::Buffer<uint8_t> map;
+    EXPECT_FALSE(BuildHorizonMap(none, map));
 }
 
 TEST(TerrainTextures, ALayerTextureIsItsPhotoAgainstItsAverage)

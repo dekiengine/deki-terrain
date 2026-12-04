@@ -251,6 +251,13 @@ const Deki3D::Mesh3D* TerrainComponent::ProvideMeshSeen(const Deki3D::MeshView& 
     {
         return nullptr;
     }
+    // Left out of the sun's far shadow map while the mountains' own shadows
+    // darken the ground: they reach as far, and the ground was most of
+    // what that map drew, each time the sun moved.
+    if (view.farShadow && mountainShadows && m_Asset && m_Asset->Horizons().Valid())
+    {
+        return nullptr;
+    }
     ChooseLevels(*Ground(), view.toClip, view.eye, view.pixelsAtOne, pixelError, m_Levels.Data());
     OrderNearestFirst(view.eye);
     PointPieces();
@@ -298,11 +305,15 @@ void TerrainComponent::RefreshTextures()
     {
         return;
     }
-    // The terrain's own images: uTexture1, its shape map, and uTextureArray,
-    // each layer's photo. uTexture2 is free.
+    // The terrain's own images: uTexture1, its shape map, uTexture2, its
+    // horizons, and uTextureArray, each layer's photo.
     if (m_Asset->ShapeMap().Valid())
     {
         ground.shaderTextures[0] = &m_Asset->ShapeMap();
+    }
+    if (mountainShadows && m_Asset->Horizons().Valid())
+    {
+        ground.shaderTextures[1] = &m_Asset->Horizons();
     }
     if (m_Asset->LayerTextures().Valid())
     {

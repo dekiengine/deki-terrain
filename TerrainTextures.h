@@ -1,7 +1,8 @@
 #pragma once
 
 // What a terrain bakes besides its mesh: the shape map a shader lights the
-// ground by, and each corner's paint.
+// ground by, the horizon map it shadows the ground by, and each corner's
+// paint.
 //
 // A terrain has layers, each painted where it lies. A corner of the mesh
 // carries how much of each layer lies there (VertexLayout::dataOffset, the
@@ -98,6 +99,12 @@ struct GroundSpec
     // 0 for none, up to 2.
     float patches = 1.0f;
     float crags = 1.0f;
+    // How worn the slopes are by water, in the shape map: the heights worn
+    // again by droplets at the map's finer spacing, its gullies and the
+    // ridges between them turning its normal, its hollows darker and its
+    // crests lighter. The mesh keeps its own heights. 0 for none, up to 2.
+    // Needs `heights`.
+    float gullies = 0.0f;
 };
 
 /// A corner's paint, as LayersAt and ColourAt read it: its colour
@@ -119,6 +126,20 @@ struct TerrainCorner
 /// False, with a log line, when there is no surface or no memory for it.
 DEKI_TERRAIN_API bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out);
 
+/// The horizon map, this many texels a side. Texel i of a side is at
+/// i / (kHorizonMapSide - 1) of the ground, as a corner's u is.
+constexpr int kHorizonMapSide = 512;
+
+/// The horizon map, RGBA8888, kHorizonMapSide a side: how high the ground
+/// round each place rises, looking along +x (r), +z (g), -x (b) and -z (a),
+/// as the sine of the steepest angle up to it, 0 for none, stored as its
+/// square root (0 to 1 as 0 to 255) so low horizons keep their detail. A
+/// shader lights a place by a light only where the light stands above it,
+/// so mountains cast their shadows at any distance for one read, and the
+/// light can move. False, with a log line, when there are no heights or no
+/// memory for it.
+DEKI_TERRAIN_API bool BuildHorizonMap(const TerrainHeights& heights, Deki::Buffer<uint8_t>& out);
+
 /// Paints `mesh`'s corners, a grid of them as BuildTerrainMesh makes it (not
 /// packed yet): each one's layers into its data (VertexPNTCD::data, a byte a
 /// layer) and their colour, with the ground's patches and shade, into its
@@ -136,6 +157,7 @@ struct PaintRules
     int32_t seed = 7;
     float snowLine = 0.62f;  // of the height, where snow lies above; 0: none
     float shoreLine = 0.0f;  // of the height, where sand lies below; 0: none
+    float shoreWidth = 0.02f;  // of the height, how far above the shore line sand fades out
     float bareEarth = 0.0f;  // more or less earth, -1 to 1
     int8_t ground = 0;
     int8_t earth = 1;

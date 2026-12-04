@@ -306,6 +306,47 @@ float TerrainHeights::Sample(float x, float z) const
     return (a + (b - a) * fx) * (1.0f - fz) + (c + (d - c) * fx) * fz;
 }
 
+bool ErodeHeights(float* heights, int32_t resolution, float size, int32_t droplets, int32_t steps, int32_t seed)
+{
+    const int n = resolution;
+    if (!heights || droplets <= 0 || n <= 16 || size <= 0.0f)
+    {
+        return true;
+    }
+    Deki::Buffer<float> uneroded;
+    if (!uneroded.Allocate(static_cast<size_t>(n) * n, Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room to wear %d x %d heights", n, n);
+        return false;
+    }
+    // Erosion's constants were found on ground where a cell's slope is
+    // this much: scaled to it, it wears the same at any resolution, size
+    // and height.
+    const float scale = kErosionSlope * static_cast<float>(n - 1) / size;
+    for (int i = 0; i < n * n; ++i)
+    {
+        heights[i] *= scale;
+        uneroded[i] = heights[i];
+    }
+    Erode(heights, n, droplets, std::clamp(steps, 1, 256), seed);
+    // The outermost band as it was: droplets that run off the edge dig holes along it.
+    for (int z = 0; z < n; ++z)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            const int fromEdge = std::min(std::min(x, n - 1 - x), std::min(z, n - 1 - z));
+            const float keep = std::clamp(static_cast<float>(fromEdge - 2) / 6.0f, 0.0f, 1.0f);
+            const size_t i = static_cast<size_t>(z) * n + x;
+            heights[i] = uneroded[i] + (heights[i] - uneroded[i]) * keep;
+        }
+    }
+    for (int i = 0; i < n * n; ++i)
+    {
+        heights[i] /= scale;
+    }
+    return true;
+}
+
 bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& out)
 {
     const int n = ChunkedResolution(spec.resolution);
@@ -356,33 +397,16 @@ bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& out)
     }
 
     const int droplets = static_cast<int>(std::max(spec.erosion, 0.0f) * static_cast<float>(n * n));
-    Deki::Buffer<float> uneroded;
-    if (droplets > 0 && n > 16 && uneroded.Allocate(static_cast<size_t>(n) * n, Deki::Memory::External))
+    if (droplets > 0 && n > 16 && spec.height > 0.0f)
     {
-        // Erosion's constants were found on ground where a cell's slope is
-        // this much: scaled to it, it wears the same at any resolution, size
-        // and height.
-        const float scale = kErosionSlope * spec.height * static_cast<float>(n - 1) / out.size;
         for (int i = 0; i < n * n; ++i)
         {
-            h[i] *= scale;
-            uneroded[i] = h[i];
+            h[i] *= spec.height;
         }
-        Erode(h, n, droplets, std::clamp(spec.erodeSteps, 1, 256), s);
-        // The outermost band as it was: droplets that run off the edge dig holes along it.
-        for (int z = 0; z < n; ++z)
-        {
-            for (int x = 0; x < n; ++x)
-            {
-                const int fromEdge = std::min(std::min(x, n - 1 - x), std::min(z, n - 1 - z));
-                const float keep = std::clamp(static_cast<float>(fromEdge - 2) / 6.0f, 0.0f, 1.0f);
-                const size_t i = static_cast<size_t>(z) * n + x;
-                h[i] = uneroded[i] + (h[i] - uneroded[i]) * keep;
-            }
-        }
+        ErodeHeights(h, n, out.size, droplets, std::clamp(spec.erodeSteps, 1, 256), s);
         for (int i = 0; i < n * n; ++i)
         {
-            h[i] /= scale;
+            h[i] /= spec.height;
         }
     }
 

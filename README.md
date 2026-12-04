@@ -157,7 +157,11 @@ of the window as it covers: one read away from an edge between layers, the
 layers either side blended across it, and layers meet along a wavy edge
 that nowhere jumps. Their colours blend smoothly as the corners have them. Past 140 m it reads none, fading to the corners'
 colours from 40 m, where a photo's repeats would show. `uParams.x` (the Mesh's **Shader
-Params** X) is how many units a photo spans on the ground, 6 when 0. Snow
+Params** X) is how many units a photo spans on the ground, 6 when 0. So a
+photo's repeats do not line up in rows from afar, the ground is split into
+wavy patches, each with the photo mirrored and shifted its own way, blended
+into the next at their edge: `uParams.z` is how far across the patches are,
+in metres, 12 when 0; below 0 the photo repeats as it is. Snow
 settles on it as the scene's weather says, and it is wet where the scene's
 water laps it.
 

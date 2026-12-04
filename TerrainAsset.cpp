@@ -106,6 +106,7 @@ void TerrainAsset::Clear()
     m_Shape = Image{};
     m_Holes = Image{};
     m_Layers = Image{};
+    m_Horizons = Image{};
     m_Masks = Deki::Buffer<uint8_t>{};
     m_MaskCount = 0;
     m_MaskSide = 0;
@@ -133,6 +134,7 @@ void TerrainAsset::MakeTextures()
     };
     make(m_Shape, m_ShapeTexture);
     make(m_Holes, m_HolesTexture);
+    make(m_Horizons, m_HorizonsTexture);
     // Its edge read between texels, without mipmaps: the alpha test cuts
     // where it crosses half way.
     if (m_HolesTexture.Valid())
@@ -161,6 +163,7 @@ void TerrainAsset::Adopt(TerrainMesh&& mesh, TerrainHeights&& heights, float hei
     // A terrain baked again starts without what the last one added.
     m_Holes = Image{};
     m_Layers = Image{};
+    m_Horizons = Image{};
     m_Masks = Deki::Buffer<uint8_t>{};
     m_MaskCount = 0;
     m_MaskSide = 0;
@@ -192,6 +195,20 @@ void TerrainAsset::AdoptHoles(Deki::Buffer<uint8_t>&& coverage, int32_t side)
         m_Holes.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::ALPHA8);
         m_Holes.header.bytes = static_cast<uint32_t>(coverage.Count());
         m_Holes.pixels = std::move(coverage);
+    }
+    MakeTextures();
+}
+
+void TerrainAsset::AdoptHorizons(Deki::Buffer<uint8_t>&& horizons)
+{
+    m_Horizons = Image{};
+    if (horizons.Count() == static_cast<size_t>(kHorizonMapSide) * kHorizonMapSide * 4)
+    {
+        m_Horizons.header.width = kHorizonMapSide;
+        m_Horizons.header.height = kHorizonMapSide;
+        m_Horizons.header.format = static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888);
+        m_Horizons.header.bytes = static_cast<uint32_t>(horizons.Count());
+        m_Horizons.pixels = std::move(horizons);
     }
     MakeTextures();
 }
@@ -391,6 +408,9 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     }
     // The layer textures as they are: a GPU reads an array uncompressed.
     const Image& layers = m_Layers;
+    // The horizons as they are: compressed, their steps would show as
+    // bands of shadow.
+    const Image& horizons = m_Horizons;
 
     TerrainAssetHeader header;
     header.resolution = m_Mesh.resolution;
@@ -412,6 +432,7 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     header.shape = shape.header;
     header.holes = holes.header;
     header.layers = layers.header;
+    header.horizons = horizons.header;
     header.maskCount = m_MaskCount;
     header.maskSide = m_MaskSide;
     const size_t maskNames = static_cast<size_t>(m_MaskCount) * kMaskNameChars;
@@ -457,6 +478,7 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     writer.Count(shape.pixels.Count());
     writer.Count(holes.pixels.Count());
     writer.Count(layers.pixels.Count());
+    writer.Count(horizons.pixels.Count());
     if (m_MaskCount > 0)
     {
         writer.Count(maskNames);
@@ -476,6 +498,7 @@ bool TerrainAsset::Encode(Deki::Buffer<uint8_t>& out, ImageEncoder encode, void*
     writer.Write(shape.pixels.Data(), shape.pixels.Count());
     writer.Write(holes.pixels.Data(), holes.pixels.Count());
     writer.Write(layers.pixels.Data(), layers.pixels.Count());
+    writer.Write(horizons.pixels.Data(), horizons.pixels.Count());
     if (m_MaskCount > 0)
     {
         writer.Write(m_MaskNames, maskNames);
@@ -541,7 +564,16 @@ bool TerrainAsset::LoadFromMemory(const uint8_t* data, size_t size)
     {
         return Fail("a baked terrain with layer textures out of range");
     }
-    ok = ok && image(header.shape, m_Shape) && image(header.holes, m_Holes) && image(layers, m_Layers);
+    const TerrainImageHeader& horizons = header.horizons;
+    if (horizons.bytes != 0 &&
+        (horizons.width != kHorizonMapSide || horizons.height != kHorizonMapSide ||
+         horizons.format != static_cast<uint8_t>(Deki3D::TexelFormat::RGBA8888) ||
+         horizons.bytes != static_cast<uint32_t>(kHorizonMapSide) * kHorizonMapSide * 4u))
+    {
+        return Fail("a baked terrain with a horizon map out of range");
+    }
+    ok = ok && image(header.shape, m_Shape) && image(header.holes, m_Holes) && image(layers, m_Layers) &&
+         image(horizons, m_Horizons);
     if (ok && header.maskCount > 0)
     {
         if (header.maskCount > kMaxTerrainMasks || header.maskSide < 2 || header.maskSide > 4096)

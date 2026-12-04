@@ -28,10 +28,14 @@ struct SourceHeader
     float height = 0.0f;
     int32_t layerCount = 0;
     int32_t weightSide = 0;
-    // Once whether to bake the grain, the height blend and how far a photo
-    // spans: read no more, as the terrain bakes no grain.
-    uint8_t retired[3] = { 1, 0, 0 };
-    uint8_t padding = 0;
+    // Once whether to bake the grain and the height blend: read no more, as
+    // the terrain bakes no grain.
+    uint8_t retired[2] = { 1, 0 };
+    // How far up sand fades, a thousandth of the height each: 0, the old
+    // 20, in a file from before it (once how far a photo spans, never set).
+    uint8_t shoreWidth = 0;
+    // A hundredth each: 0, none, in a file from before it.
+    uint8_t gullies = 0;
     // The generator.
     int32_t seed = 0;
     float mountains = 0.0f;
@@ -192,6 +196,7 @@ bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
     h.weightSide = source.weightSide;
     h.patches = static_cast<uint8_t>(std::lround(std::clamp(source.patches, 0.0f, 2.0f) * 100.0f) + 1);
     h.crags = static_cast<uint8_t>(std::lround(std::clamp(source.crags, 0.0f, 2.0f) * 100.0f) + 1);
+    h.gullies = static_cast<uint8_t>(std::lround(std::clamp(source.gullies, 0.0f, 2.0f) * 100.0f));
     const TerrainSpec& g = source.generator;
     h.seed = g.seed;
     h.mountains = g.mountains;
@@ -203,6 +208,7 @@ bool EncodeTerrainSource(const TerrainSource& source, std::vector<uint8_t>& out)
     h.ruleSeed = r.seed;
     h.snowLine = r.snowLine;
     h.shoreLine = r.shoreLine;
+    h.shoreWidth = static_cast<uint8_t>(std::clamp<long>(std::lround(r.shoreWidth * 1000.0f), 1, 255));
     h.bareEarth = r.bareEarth;
     const int8_t ruleLayers[5] = { r.ground, r.earth, r.rock, r.snow, r.sand };
     std::memcpy(h.ruleLayers, ruleLayers, sizeof(ruleLayers));
@@ -291,6 +297,7 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
     s.weightSide = h.weightSide;
     s.patches = h.patches > 0 ? static_cast<float>(h.patches - 1) / 100.0f : 1.0f;
     s.crags = h.crags > 0 ? static_cast<float>(h.crags - 1) / 100.0f : 1.0f;
+    s.gullies = static_cast<float>(std::min<int>(h.gullies, 200)) / 100.0f;
     s.generator.seed = h.seed;
     s.generator.mountains = h.mountains;
     s.generator.features = h.features;
@@ -300,6 +307,7 @@ bool DecodeTerrainSource(const uint8_t* data, size_t size, TerrainSource& out, s
     s.rules.seed = h.ruleSeed;
     s.rules.snowLine = h.snowLine;
     s.rules.shoreLine = h.shoreLine;
+    s.rules.shoreWidth = h.shoreWidth > 0 ? static_cast<float>(h.shoreWidth) / 1000.0f : 0.02f;
     s.rules.bareEarth = h.bareEarth;
     s.rules.ground = h.ruleLayers[0];
     s.rules.earth = h.ruleLayers[1];
@@ -429,6 +437,7 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
     spec.size = source.size;
     spec.patches = source.patches;
     spec.crags = source.crags;
+    spec.gullies = source.gullies;
     // The heights, for steep ground's crags: a corner each, as the mesh's are.
     spec.heights = heights.resolution == mesh.resolution ? heights.heights.Data() : nullptr;
     Deki::Buffer<uint8_t> shape;
@@ -475,12 +484,20 @@ bool BakeTerrain(const TerrainSource& source, const GroundImage* photos, Terrain
             }
         }
     }
+    // The mountains' shadows; the ground is drawn without them when there
+    // is no room for them.
+    Deki::Buffer<uint8_t> horizons;
+    const bool horizonsMade = BuildHorizonMap(heights, horizons);
     // Drawn from here on: each piece its own corners.
     if (!PackTerrainMesh(mesh))
     {
         return false;
     }
     out.Adopt(std::move(mesh), std::move(heights), source.height, layers, std::move(corners), std::move(shape));
+    if (horizonsMade)
+    {
+        out.AdoptHorizons(std::move(horizons));
+    }
     if (anyHole)
     {
         out.AdoptHoles(std::move(coverage), side);

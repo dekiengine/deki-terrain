@@ -315,6 +315,187 @@ constexpr float kCragMetres = 2.2f;
 constexpr float kCragTurn = 0.75f;
 // The layer pick's noise: how far across its blobs are, in metres.
 constexpr float kPickMetres = 3.0f;
+// Worn slopes (GroundSpec::gullies): how many texels a side they are worn
+// at, half the shape map's, so a gully is a few of its texels wide and
+// reads from far off as one bold stroke, not fine combing; how rough the
+// heights are made first, in metres, so the water finds ways of its own
+// down them; how many droplets wear them, a texel each at gullies 1, and
+// how far each runs; how much darker a gully is and how much lighter a
+// crest; and how far round a texel they are looked for, in texels.
+constexpr int kWornSide = kShapeMapSide / 2;
+constexpr float kRoughMetres = 2.5f;
+constexpr float kWornDroplets = 0.6f;
+constexpr int kWornSteps = 48;
+constexpr float kGullyDark = 0.22f;
+constexpr float kCrestLight = 0.1f;
+constexpr int kNearTexels = 2;
+constexpr int kFarTexels = 5;
+
+namespace
+{
+
+/// For GroundSpec::gullies: the heights between the corners, kWornSide a
+/// side, roughened and worn again by water at that spacing. In
+/// `turn` how far each texel's normal turns from the unworn ground's (x and
+/// z, a pair a texel), in `shade` how much lighter or darker its crests and
+/// gullies are (1 for neither). False, with nothing made, without heights,
+/// gullies or room.
+bool WornSlopes(const GroundSpec& spec, Deki::Buffer<float>& turn, Deki::Buffer<float>& shade)
+{
+    const int n = spec.surfaceResolution;
+    constexpr int m = kWornSide;
+    constexpr size_t kTexels = static_cast<size_t>(m) * m;
+    Deki::Buffer<float> base;
+    Deki::Buffer<float> worn;
+    if (!spec.heights || spec.size <= 0.0f || spec.gullies <= 0.0f || n < 4 ||
+        !base.Allocate(kTexels, Deki::Memory::External) || !worn.Allocate(kTexels, Deki::Memory::External) ||
+        !turn.Allocate(kTexels * 2, Deki::Memory::External) || !shade.Allocate(kTexels, Deki::Memory::External))
+    {
+        return false;
+    }
+    // Between the corners on a smooth curve (Catmull-Rom), so the unworn
+    // ground has no creases along the mesh's cells.
+    const auto corner = [&](int x, int z)
+    { return spec.heights[static_cast<size_t>(std::clamp(z, 0, n - 1)) * n + std::clamp(x, 0, n - 1)]; };
+    const auto curve = [](float a, float b, float c, float d, float t)
+    { return b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d + t * (3.0f * (b - c) + d - a))); };
+    const float toCorner = static_cast<float>(n - 1) / static_cast<float>(m - 1);
+    const float metresATexel = spec.size / static_cast<float>(m - 1);
+    for (int y = 0; y < m; ++y)
+    {
+        const float sz = static_cast<float>(y) * toCorner;
+        const int iz = static_cast<int>(sz);
+        const float fz = sz - static_cast<float>(iz);
+        for (int x = 0; x < m; ++x)
+        {
+            const float sx = static_cast<float>(x) * toCorner;
+            const int ix = static_cast<int>(sx);
+            const float fx = sx - static_cast<float>(ix);
+            float rows[4];
+            for (int j = 0; j < 4; ++j)
+            {
+                const int z = iz - 1 + j;
+                rows[j] = curve(corner(ix - 1, z), corner(ix, z), corner(ix + 1, z), corner(ix + 2, z), fx);
+            }
+            const size_t i = static_cast<size_t>(y) * m + x;
+            base[i] = curve(rows[0], rows[1], rows[2], rows[3], fz);
+            const float mx = static_cast<float>(x) * metresATexel;
+            const float mz = static_cast<float>(y) * metresATexel;
+            const float rough = (Noise(mx / 28.0f + 7.7f, mz / 28.0f + 3.1f) - 0.5f) +
+                                (Noise(mx / 10.0f + 1.3f, mz / 10.0f + 9.9f) - 0.5f) * 0.4f;
+            worn[i] = base[i] + rough * kRoughMetres;
+        }
+    }
+    const int droplets = static_cast<int>(std::min(spec.gullies, 2.0f) * kWornDroplets * static_cast<float>(kTexels));
+    if (!ErodeHeights(worn.Data(), m, spec.size, droplets, kWornSteps, 7))
+    {
+        return false;
+    }
+
+    const auto at = [&](const Deki::Buffer<float>& h, int x, int y)
+    { return h[static_cast<size_t>(std::clamp(y, 0, m - 1)) * m + std::clamp(x, 0, m - 1)]; };
+    // A texel's normal's x and z from heights round it.
+    const auto facing = [&](const Deki::Buffer<float>& h, int x, int y, float& nx, float& nz)
+    {
+        const float gx = (at(h, x + 1, y) - at(h, x - 1, y)) / (2.0f * metresATexel);
+        const float gz = (at(h, x, y + 1) - at(h, x, y - 1)) / (2.0f * metresATexel);
+        const float length = std::sqrt(gx * gx + gz * gz + 1.0f);
+        nx = -gx / length;
+        nz = -gz / length;
+    };
+    // What the water changed, its hollows against the ground round them.
+    const auto change = [&](int x, int y) { return at(worn, x, y) - at(base, x, y); };
+    const auto around = [&](int x, int y, int r)
+    { return (change(x + r, y) + change(x - r, y) + change(x, y + r) + change(x, y - r)) * 0.25f; };
+    const float strength = std::min(spec.gullies, 2.0f);
+    for (int y = 0; y < m; ++y)
+    {
+        for (int x = 0; x < m; ++x)
+        {
+            const size_t i = static_cast<size_t>(y) * m + x;
+            float wx = 0.0f, wz = 0.0f, bx = 0.0f, bz = 0.0f;
+            facing(worn, x, y, wx, wz);
+            facing(base, x, y, bx, bz);
+            turn[i * 2] = (wx - bx) * std::min(strength, 1.0f);
+            turn[i * 2 + 1] = (wz - bz) * std::min(strength, 1.0f);
+            // Above 0 in a hollow, below on a crest; in metres.
+            const float here = change(x, y);
+            const float hollow = (around(x, y, kNearTexels) - here) * 0.9f + (around(x, y, kFarTexels) - here) * 0.3f;
+            const float dark = std::clamp(hollow / 1.2f, 0.0f, 1.0f);
+            const float light = std::clamp(-hollow, 0.0f, 1.0f);
+            shade[i] = 1.0f - kGullyDark * strength * dark * dark * (3.0f - 2.0f * dark) +
+                       kCrestLight * strength * light * light * (3.0f - 2.0f * light);
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool BuildHorizonMap(const TerrainHeights& heights, Deki::Buffer<uint8_t>& out)
+{
+    const int32_t n = heights.resolution;
+    if (n < 2 || heights.size <= 0.0f || heights.heights.Count() != static_cast<size_t>(n) * n)
+    {
+        DEKI_LOG_ERROR("deki-terrain: no heights for the horizon map");
+        return false;
+    }
+    if (!out.Allocate(static_cast<size_t>(kHorizonMapSide) * kHorizonMapSide * 4, Deki::Memory::External))
+    {
+        DEKI_LOG_ERROR("deki-terrain: no room for the ground's %d x %d horizon map", kHorizonMapSide,
+                       kHorizonMapSide);
+        return false;
+    }
+    const float last = static_cast<float>(n - 1);
+    const float cell = heights.size / last;  // between corners
+    const float toGrid = last / static_cast<float>(kHorizonMapSide - 1);
+    const float* h = heights.heights.Data();
+    // The height between the corners, at a place on the grid.
+    const auto heightAt = [&](float gx, float gz)
+    {
+        const int32_t ix = std::min(static_cast<int32_t>(gx), n - 2);
+        const int32_t iz = std::min(static_cast<int32_t>(gz), n - 2);
+        const float fx = gx - static_cast<float>(ix);
+        const float fz = gz - static_cast<float>(iz);
+        const float* row = h + static_cast<size_t>(iz) * n + ix;
+        const float top = row[0] + (row[1] - row[0]) * fx;
+        const float bottom = row[n] + (row[n + 1] - row[n]) * fx;
+        return top + (bottom - top) * fz;
+    };
+    // Half a corner apart near the place, then further apart the further
+    // out: what is far off has to be large to stand above the horizon.
+    constexpr float kFirstStep = 0.5f;
+    constexpr float kGrowth = 0.05f;
+    static const float kWays[4][2] = { { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f } };
+    uint8_t* map = out.Data();
+    for (int y = 0; y < kHorizonMapSide; ++y)
+    {
+        const float gz = static_cast<float>(y) * toGrid;
+        for (int x = 0; x < kHorizonMapSide; ++x)
+        {
+            const float gx = static_cast<float>(x) * toGrid;
+            const float here = heightAt(gx, gz);
+            uint8_t* texel = map + (static_cast<size_t>(y) * kHorizonMapSide + x) * 4;
+            for (int way = 0; way < 4; ++way)
+            {
+                float steepest = 0.0f;
+                for (float d = kFirstStep;; d += std::max(kFirstStep, d * kGrowth))
+                {
+                    const float sx = gx + kWays[way][0] * d;
+                    const float sz = gz + kWays[way][1] * d;
+                    if (sx < 0.0f || sz < 0.0f || sx > last || sz > last)
+                    {
+                        break;
+                    }
+                    steepest = std::max(steepest, (heightAt(sx, sz) - here) / (d * cell));
+                }
+                const float sine = steepest / std::sqrt(1.0f + steepest * steepest);
+                texel[way] = static_cast<uint8_t>(std::lround(std::sqrt(sine) * 255.0f));
+            }
+        }
+    }
+    return true;
+}
 
 bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
 {
@@ -329,6 +510,10 @@ bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
     }
     const float last = static_cast<float>(kShapeMapSide - 1);
     uint8_t* map = out.Data();
+    // The slopes worn by water, when they are.
+    Deki::Buffer<float> wornTurn;
+    Deki::Buffer<float> wornShade;
+    const bool worn = WornSlopes(spec, wornTurn, wornShade);
     // Steep ground's relief, a texel of the map each: ledges that follow
     // the ground's height, as rock lies in beds, bent and broken by noise,
     // and lumps between them. 0 on ground a walker would call level. How
@@ -418,6 +603,27 @@ bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
             float nx = 0.0f, nz = 0.0f, shade = 1.0f;
             SurfaceAt(spec.surface, spec.surfaceResolution, u, v, nx, nz, shade);
             float hollow = 1.0f;
+            if (worn)
+            {
+                // Between the worn texels.
+                const float sx = u * static_cast<float>(kWornSide - 1);
+                const float sy = v * static_cast<float>(kWornSide - 1);
+                const int x0 = std::min(static_cast<int>(sx), kWornSide - 2);
+                const int y0 = std::min(static_cast<int>(sy), kWornSide - 2);
+                const float fx = sx - static_cast<float>(x0);
+                const float fy = sy - static_cast<float>(y0);
+                const auto between = [&](const Deki::Buffer<float>& values, int stride, int part)
+                {
+                    const auto at = [&](int tx, int ty)
+                    { return values[(static_cast<size_t>(ty) * kWornSide + tx) * stride + part]; };
+                    const float top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * fx;
+                    const float bottom = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * fx;
+                    return top + (bottom - top) * fy;
+                };
+                nx = std::clamp(nx + between(wornTurn, 2, 0), -0.98f, 0.98f);
+                nz = std::clamp(nz + between(wornTurn, 2, 1), -0.98f, 0.98f);
+                hollow = between(wornShade, 1, 0);
+            }
             if (craggy)
             {
                 // The relief's slope turns the normal the light is worked
@@ -428,12 +634,12 @@ bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
                 nx = std::clamp(nx - gx * kCragTurn, -0.98f, 0.98f);
                 nz = std::clamp(nz - gz * kCragTurn, -0.98f, 0.98f);
                 const float round = (stands(x + 2, y) + stands(x - 2, y) + stands(x, y + 2) + stands(x, y - 2)) * 0.25f;
-                hollow = std::clamp(1.0f + (here - round) / kCragMetres * 0.9f, 0.6f, 1.25f);
+                hollow *= 1.0f + (here - round) / kCragMetres * 0.9f;
             }
             uint8_t* texel = map + (static_cast<size_t>(y) * kShapeMapSide + x) * 4;
             texel[0] = Byte(nx * 0.5f + 0.5f);
             texel[1] = Byte(nz * 0.5f + 0.5f);
-            texel[2] = Byte(hollow / kGroundShadeRange);
+            texel[2] = Byte(std::clamp(hollow, 0.6f, 1.25f) / kGroundShadeRange);
         }
     }
     return true;
@@ -560,9 +766,11 @@ bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float 
                                    ? SmoothStep(rules.snowLine, rules.snowLine + 0.06f, here + (broad - 0.5f) * 0.1f) *
                                          (1.0f - SmoothStep(0.42f, 0.62f, slope))
                                    : 0.0f;
-            const float sand = rules.shoreLine > 0.0f ? 1.0f - SmoothStep(rules.shoreLine, rules.shoreLine + 0.02f,
-                                                                          here + (fine - 0.5f) * 0.01f)
-                                                      : 0.0f;
+            const float sand =
+                rules.shoreLine > 0.0f
+                    ? 1.0f - SmoothStep(rules.shoreLine, rules.shoreLine + std::max(rules.shoreWidth, 0.001f),
+                                        here + (fine - 0.5f) * 0.01f)
+                    : 0.0f;
             const float earth = SmoothStep(0.62f, 0.8f, broad * 0.65f + fine * 0.35f + rules.bareEarth * 0.3f);
             // Each one's share: earth and sand over the ground, rock over
             // them, snow over all.
