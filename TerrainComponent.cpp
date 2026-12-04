@@ -1,5 +1,7 @@
 #include "TerrainComponent.h"
 
+#include "TerrainProjectSettings.h"
+
 #include "deki-3d/Mesh3DBackend.h"  // NextRevision
 
 #include <algorithm>
@@ -291,8 +293,19 @@ void TerrainComponent::RefreshTextures()
 {
     DEKI_PROFILE_SCOPE_C("rendering", "Terrain textures");
     Deki3D::Material3D& ground = m_Materials[0];
-    // terrain.shader's uVariant: how much detail its program has.
-    ground.shaderVariant = static_cast<uint8_t>(detail);
+    // terrain.shader's uVariant: how much detail its program has, less the
+    // parts this build leaves out.
+    const TerrainParts parts = DrawnTerrainParts();
+    TerrainDetail drawn = detail;
+    if (!parts.relief && drawn == TerrainDetail::High)
+    {
+        drawn = TerrainDetail::Medium;
+    }
+    if (!parts.photos)
+    {
+        drawn = TerrainDetail::Low;
+    }
+    ground.shaderVariant = static_cast<uint8_t>(drawn);
     for (const Deki3D::Texture3D*& texture : ground.shaderTextures)
     {
         texture = nullptr;

@@ -355,6 +355,14 @@ edge between layers. **High**: each layer's relief as well, so its bumps
 catch the sun as bump mapping has them, for one more read a layer. A
 program has nothing of the steps above its own.
 
+A project can leave a part out for every terrain, in Project Settings >
+Terrain: **Photos** off draws every terrain as Low, **Relief** off draws a
+High terrain as Medium. They are for a device that cannot afford the part:
+it has its own value in its platform
+(`platforms/<id>/settings/packages/deki-terrain/terrain.json`, as
+`{ "Terrain": { "relief": false } }`), and the scenes stay as they were
+made.
+
 ## Patches and Crags
 
 A terrain's **Patches** (0 to 2) makes the ground's colour patchy: lighter

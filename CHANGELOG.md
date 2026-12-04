@@ -6,6 +6,13 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Added
+- **Photos and Relief, project settings** (the Terrain section): each
+  turns one part of the ground's look off for every terrain, whatever its
+  Detail. Relief off draws a High terrain as Medium, one image read less
+  for every pixel of ground; Photos off draws every terrain as Low. A
+  device that cannot afford a part has its own value
+  (`platforms/<id>/settings/packages/deki-terrain/terrain.json`), and the
+  scenes stay as they were made.
 - **Mountain Shadows**, on the Terrain: mountains cast their shadows on
   the ground at any distance, from a horizon map baked with the terrain
   (how high the ground rises round each place, four ways), for one more
