@@ -54,6 +54,7 @@ static const float kPhotoSide = 512.0;  // TerrainTextures.h's kLayerTextureSide
 static const float kSharper = -0.8;     // mip levels finer the photos are read, for ground seen at a shallow angle
 static const float kBumpReach = 0.05;   // how far towards the light a photo is read again for its relief, in metres
 static const float kBump = 1.4;         // how much a photo's relief turns the strongest light
+static const float kBumpLevel = 4.0;    // the mip level from which a photo has no relief left: its texels are wider than the step
 static const float kWetAbove = 0.22;    // how far above the scene's water the ground is wet, in metres
 static const float kHorizonSide = 512.0;  // TerrainTextures.h's kHorizonMapSide
 // The photos' copies (PhotoCopies): how far across the layer pick's blobs
@@ -64,7 +65,7 @@ static const float kHorizonSide = 512.0;  // TerrainTextures.h's kHorizonMapSide
 static const float kPickMetres = 3.0;
 static const float kCopyMetres = 12.0;
 static const float kCopies = 4.0;
-static const float kCopyBlend = 0.3;
+static const float kCopyBlend = 0.15;
 static const float kCopyContrast = 3.0;
 static const float kDusk = 0.03;        // the sine of the angle over which a light goes behind a mountain
 // How far round the eye the sun's shadow maps shade the ground, in metres
@@ -205,22 +206,33 @@ Copies PhotoCopies(float2 at, float2 laid, float2 toward, float metres)
     return copies;
 }
 
-// Layer `layer`'s photo at `first`, blended towards it at `second` by
-// `blend`, at mip level `level` (PhotoLevel). Where two copies meet, the
-// lighter, as what stands higher, takes over first, so the edge keeps the
-// photos' contrast rather than a faded mix of both.
-half3 LayerPhoto(float2 first, float2 second, half blend, float layer, float level)
+// Layer `layer`'s photo where `copies` has it, at mip level `level`
+// (PhotoLevel). Where two copies meet, the lighter, as what stands higher,
+// takes over first, so the edge keeps the photos' contrast rather than a
+// faded mix of both. In `shown` the copy that shows most there, alone, and
+// in `there` where to read that copy a step towards the light: its relief
+// stands for both, for one read rather than two.
+half3 LayerPhoto(Copies copies, float layer, float level, out half3 shown, out float2 there)
 {
     half3 read = half3(0.0h, 0.0h, 0.0h);
-    if (blend < half(1.0))
+    if (copies.blend < half(1.0))
     {
-        read = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(first, layer), level).rgb);
+        read = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(copies.first, layer), level).rgb);
     }
-    if (blend > half(0.0))
+    shown = read;
+    there = copies.firstThere;
+    if (copies.blend > half(0.0))
     {
-        const half3 next = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(second, layer), level).rgb);
-        const half lead = (Brightness(next) - Brightness(read)) * half(kCopyContrast) * blend * (half(1.0) - blend) * half(4.0);
-        read = lerp(read, next, saturate(blend + lead));
+        const half3 next = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(copies.second, layer), level).rgb);
+        const half lead = (Brightness(next) - Brightness(read)) * half(kCopyContrast) * copies.blend *
+                          (half(1.0) - copies.blend) * half(4.0);
+        const half mixed = saturate(copies.blend + lead);
+        if (mixed > half(0.5))
+        {
+            shown = next;
+            there = copies.secondThere;
+        }
+        read = lerp(read, next, mixed);
     }
     return read;
 }
@@ -268,19 +280,22 @@ LayerWeights WeighLayers(half4 low, half4 high, half pick)
 
 // Adds layer `layer`'s photo by `weight`, when it has any, and its relief
 // when `bumps`: its brightness, which stands in for height, here against a
-// step towards the strongest light (`copies`' there). Each layer's own relief, by
-// the same weight as its photo: the blended photo against one layer's a step
-// away read as a bump along every edge between layers, a bright band.
+// step towards the strongest light (LayerPhoto's there). Each layer's own
+// relief, by the same weight as its photo: the blended photo against one
+// layer's a step away read as a bump along every edge between layers, a
+// bright band.
 void AddLayer(half weight, float layer, Copies copies, float level, bool bumps, inout half3 photo,
               inout half relief)
 {
     if (weight > half(0.0))
     {
-        const half3 read = LayerPhoto(copies.first, copies.second, copies.blend, layer, level);
-        photo += read * weight;
+        half3 shown;
+        float2 there;
+        photo += LayerPhoto(copies, layer, level, shown, there) * weight;
         if (bumps)
         {
-            relief += (Brightness(read) - Brightness(LayerPhoto(copies.firstThere, copies.secondThere, copies.blend, layer, level))) * weight;
+            const half3 stepped = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(there, layer), level).rgb);
+            relief += (Brightness(shown) - Brightness(stepped)) * weight;
         }
     }
 }
@@ -322,7 +337,10 @@ float4 Shade(Fragment f)
     {
         const LayerWeights weights = WeighLayers(f.data0, f.data1, shape.a);
         const float2 toward = -uLightDirection[0].xz * (kBumpReach / span);
-        const bool bumps = uVariant == 2;
+        // The relief only where the photo is fine enough to have any: far
+        // off, or seen at a shallow angle, a step towards the light stays
+        // inside one of its texels, and the read would change nothing.
+        const bool bumps = uVariant == 2 && level < kBumpLevel;
         const Copies copies = PhotoCopies(at, laid, toward, uParams.z);
         photo = half3(0.0h, 0.0h, 0.0h);
         const half4 most = max(weights.low, weights.high);
@@ -349,7 +367,7 @@ float4 Shade(Fragment f)
         // Far off it fades to the layers' colours alone.
         const half far = half(smoothstep(kDetailNear, kDetailFar, away));
         photo = lerp(photo, half3(0.5h, 0.5h, 0.5h), far);
-        relief *= half(kBump) * (half(1.0) - far);
+        relief *= half(kBump) * (half(1.0) - far) * half(saturate(kBumpLevel - level));
     }
 
     // Snowy as the scene's weather says (deki-3d's SnowOn), settled by the

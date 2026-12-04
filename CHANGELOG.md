@@ -23,6 +23,12 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   edge and two at it. The Mesh's Shader Params Z sets the patches' size in
   metres (0: 12); below 0 turns it off. On a Mali-G31 the one-layer path
   goes from 22 to 30 arithmetic cycles a pixel (Arm's offline compiler).
+  The blend takes the last 15% of a patch, and the relief (Detail High)
+  there is the one of the copy that shows most, for one read rather than
+  two. The relief is read only where the photo is fine enough to have any
+  (below mip level 4): far off, or at a shallow angle, the step towards the
+  light stays inside one texel. On the RG40XX H the ground alone went from
+  19.2 to 17.5 million GPU cycles a frame, with the same picture.
 - **Reflection, on the Water**: Mirror (as before, the scene drawn once more
   for it), Screen, Probe, or Off. Probe reads deki-3d's reflection probe:
   the scene round the water, drawn small now and then, for one read a
