@@ -1,7 +1,7 @@
 {
   "id": "deki-terrain",
   "displayName": "Terrain",
-  "minEngine": "0.40.0",
+  "minEngine": "0.50.0",
   "tags": [
     "transform_3d"
   ],

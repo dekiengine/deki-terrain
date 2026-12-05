@@ -3,7 +3,7 @@
 Notable changes to `deki-terrain`. Engine and editor changes are in the
 [engine changelog](https://github.com/dekiengine/deki-engine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## 0.50.0
 
 ### Added
 - **The ground, on what stands in it.** `GroundCoat` gives the material the
