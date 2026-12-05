@@ -394,7 +394,9 @@ TEST(TerrainFiles, ABakedTerrainLoadsAsItWasBaked)
 
 TEST(TerrainTextures, AWallStandsAboveTheHorizonOnItsOwnSideOnly)
 {
-    // Flat ground 100 across, with a wall 10 high along its +x edge.
+    // Flat ground 100 across, with a wall 10 high and 8 corners thick along
+    // its +x edge: the search steps further apart the further it looks, so
+    // a far wall has to be thick to be seen, as a mountain is.
     TerrainHeights ground;
     ground.resolution = 65;
     ground.size = 100.0f;
@@ -403,7 +405,7 @@ TEST(TerrainTextures, AWallStandsAboveTheHorizonOnItsOwnSideOnly)
     {
         for (int x = 0; x < 65; ++x)
         {
-            ground.heights[static_cast<size_t>(z) * 65 + x] = x >= 63 ? 10.0f : 0.0f;
+            ground.heights[static_cast<size_t>(z) * 65 + x] = x >= 56 ? 10.0f : 0.0f;
         }
     }
     Deki::Buffer<uint8_t> map;
@@ -414,10 +416,10 @@ TEST(TerrainTextures, AWallStandsAboveTheHorizonOnItsOwnSideOnly)
         const float stored = map[(static_cast<size_t>(y) * kHorizonMapSide + x) * 4 + way] / 255.0f;
         return stored * stored;
     };
-    // In the middle, 50 from the wall's top 10 up: looking along +x it
-    // stands at about 11 degrees; the other ways see flat ground.
+    // In the middle, 37.5 from the wall's top 10 up: looking along +x it
+    // stands at about 15 degrees; the other ways see flat ground.
     const int middle = kHorizonMapSide / 2;
-    EXPECT_NEAR(sine(middle, middle, 0), 10.0f / std::sqrt(10.0f * 10.0f + 48.4f * 48.4f), 0.02f);
+    EXPECT_NEAR(sine(middle, middle, 0), 10.0f / std::sqrt(10.0f * 10.0f + 37.5f * 37.5f), 0.02f);
     EXPECT_EQ(sine(middle, middle, 1), 0.0f);
     EXPECT_EQ(sine(middle, middle, 2), 0.0f);
     EXPECT_EQ(sine(middle, middle, 3), 0.0f);
