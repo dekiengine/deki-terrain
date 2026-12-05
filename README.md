@@ -94,6 +94,17 @@ of every frame.
 After a stroke of a brush the whole terrain is baked again and `Revision`
 changes; there is no telling which part changed.
 
+What stands in the ground can have its foot drawn as the ground, so it grows
+out of it instead of ending in a line. `GroundCoat(material)` gives the
+material the ground is drawn with as it is this frame, the Mesh's shader and
+values on it, as a coat to lay over the foot's triangles (deki-3d's
+`Material3D::coat`, `ProvideLaidOver`); `CoatCorner(x, z, corner)` fills a
+corner of them with the ground's uv, colour and layers there. The corner's
+alpha is how much of the ground shows: terrain.shader draws its edge sharper
+than that, moved by the ground's own photo. deki-placement's Ground Blend
+does all of it for a model, and a kind's Blend for objects laid with its
+brush.
+
 ### A brush of your own
 
 A package that paints what stands on the ground adds its brush to the

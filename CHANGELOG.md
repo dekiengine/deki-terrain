@@ -6,6 +6,14 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Added
+- **The ground, on what stands in it.** `GroundCoat` gives the material the
+  ground is drawn with, the Mesh's shader and values on it, as a coat to
+  lay over a model's foot, and `CoatCorner` what a corner of that foot
+  needs to be drawn as the ground under it: its uv, colour and layers.
+  terrain.shader shows as much of the ground there as the corner's alpha
+  says, its edge broken up by the ground's own photo, so the ground ends
+  on the model in its texture's shapes. deki-placement's Ground Blend and
+  a kind's Blend use them; the ground itself is drawn as before.
 - **A layer's height, in its photo's alpha.** The relief (Detail High) is
   lit from it: the height here against a step towards the sun, so a
   stone's lit side follows the sun through the day. It was lit from the

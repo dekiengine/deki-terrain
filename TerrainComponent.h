@@ -104,6 +104,24 @@ public:
     /// is made again then. 0 without a terrain.
     uint32_t Revision();
 
+    // What stands in the ground can have its foot drawn as the ground, so it
+    // grows out of it: the foot's triangles drawn a second time with the
+    // ground's own material, which lays the ground's layers on them from
+    // above, each corner told what the ground is under it.
+
+    /// The material the ground is drawn with as it is now, the tint, shading,
+    /// shader and values of the Mesh beside the terrain on it, laid over
+    /// what it is drawn on as a coat (deki-3d's Material3D::coat): for a mesh
+    /// a source lays over its first (MeshSourceComponent::ProvideLaidOver).
+    /// It shows as much of the ground as each corner's alpha says. False,
+    /// and `out` as it was, without a terrain. Ask again each frame: its
+    /// textures and the Mesh's values change.
+    bool GroundCoat(Deki3D::Material3D& out);
+    /// A corner of a mesh drawn with GroundCoat, over a place in the
+    /// object's own space: the ground's uv, colour and layers there. Its
+    /// position, its normal and its colour's alpha are the caller's.
+    void CoatCorner(float x, float z, Deki3D::VertexPNTCD& corner);
+
     // The ground is drawn in squares, each at its own detail and not at all
     // off the screen. What stands on it is best kept in the same squares, a
     // batch each, so it is left out and simplified with the ground under it.

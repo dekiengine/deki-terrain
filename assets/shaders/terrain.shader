@@ -5,7 +5,10 @@
 //
 //   f.albedo   the colour each corner's layers mix to, with the ground's
 //              patches and shade, blended between the corners (the vertex
-//              colour: what a build without a GPU draws)
+//              colour: what a build without a GPU draws). Its alpha is 1 on
+//              the ground; on the foot of what stands in it, drawn as the
+//              ground (TerrainComponent::GroundCoat), how much of the
+//              ground shows there
 //   f.data0    each corner's layers, a share each, adding up to 1, blended
 //   f.data1    between the corners: layer 0 in f.data0.x, layer 3 in
 //              f.data0.w, layer 4 in f.data1.x, up to layer 7
@@ -57,6 +60,8 @@ static const float kWideTo = 110.0;
 static const float kWide = 6.0;
 static const float kWideLevels = 2.585;  // log2(kWide): the mip levels finer a photo laid larger is read
 static const float kEdge = 0.15;        // the layers' window, in shares, either side of the layer pick
+static const float kCoatEdge = 3.0;     // how much sharper a coat's edge is drawn than its corners' alpha fades
+static const float kCoatGrain = 3.0;    // how far the ground's light and dark moves that edge
 static const float kTrim = 0.02;        // taken off each share first: a corner's rounding leaves no room
 static const float kPhotoSide = 512.0;  // TerrainTextures.h's kLayerTextureSide
 static const float kSharper = -0.8;     // mip levels finer the photos are read, for ground seen at a shallow angle
@@ -309,20 +314,35 @@ void AddLayer(half weight, float layer, Copies copies, float level, bool bumps, 
     }
 }
 
+// How much of the ground shows in a pixel: all of it, but where it is laid
+// over what stands in it (TerrainComponent::GroundCoat) as much as the
+// corners' alpha says. The edge is drawn sharper than the corners carry it,
+// and `grain`, the ground's own light and dark there against 0.5, moves it:
+// the ground ends in its photo's shapes, not in a haze. Written out of a
+// program for the ground itself (uLaidOver is).
+half Shows(Fragment f, half grain)
+{
+    if (uLaidOver == 0)
+    {
+        return half(1.0);
+    }
+    return saturate((f.albedo.a - half(0.5)) * half(kCoatEdge) + (grain - half(0.5)) * half(kCoatGrain) + half(0.5));
+}
+
 float4 Shade(Fragment f)
 {
     // Without the shape map, the terrain's colours as the shading model
     // draws them.
     if ((uTextures & 1) == 0)
     {
-        return f.base;
+        return float4(f.base.rgb, Shows(f, half(0.5)));
     }
     // In a mirror image (water's), the corners' colour under the shading
     // model's light: the photos and the finer light are lost in a small
     // image bent by ripples, and cost as much there as here.
     if (uInMirror != 0)
     {
-        return float4(SnowOn(f.albedo.rgb, SnowLevel(f.normal), half(0.5)) * f.light, 1.0);
+        return float4(SnowOn(f.albedo.rgb, SnowLevel(f.normal), half(0.5)) * f.light, Shows(f, half(0.5)));
     }
 
     // The shape map where this pixel is, between its texels.
@@ -400,5 +420,6 @@ float4 Shade(Fragment f)
     // ground's patches and shade.
     const half3 ground = f.albedo.rgb * (shape.b * half(kShadeRange * 2.0)) * photo;
     const half3 albedo = SnowOn(ground, SnowLevel(n) * dry, Brightness(photo));
-    return float4(albedo * GroundLight(f, n, relief, away) * (half(1.0) - half(0.32) * wet), 1.0);
+    return float4(albedo * GroundLight(f, n, relief, away) * (half(1.0) - half(0.32) * wet),
+                  Shows(f, Brightness(photo)));
 }

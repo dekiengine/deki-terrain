@@ -4,7 +4,11 @@
 
 #include "deki-3d/Mesh3DBackend.h"  // NextRevision
 
+#include "deki-3d/MeshComponent.h"
+
 #include <algorithm>
+#include <cmath>
+#include <deki/Object.h>
 #include <deki/profiling/Profiler.h>
 
 namespace DekiTerrain
@@ -150,6 +154,55 @@ void TerrainComponent::LayersAt(float x, float z, float* shares, int32_t count)
     for (int32_t i = 0; shares && i < count; ++i)
     {
         shares[i] = i == 0 ? 1.0f : 0.0f;
+    }
+}
+
+bool TerrainComponent::GroundCoat(Deki3D::Material3D& out)
+{
+    uint16_t count = 0;
+    const Deki3D::Material3D* materials = ProvideMaterials(count);
+    if (count == 0)
+    {
+        return false;
+    }
+    out = materials[0];
+    // What Mesh3DPass puts on the ground's material from the Mesh beside
+    // the terrain: the coat is drawn by another Mesh, whose own are not it.
+    if (const Deki3D::MeshComponent* mesh = GetOwner() ? GetOwner()->GetComponent<Deki3D::MeshComponent>() : nullptr)
+    {
+        const uint32_t tint = mesh->tintColor.ToABGR8888();
+        uint32_t mixed = 0xFF000000u;
+        for (int shift = 0; shift < 24; shift += 8)
+        {
+            mixed |= (((out.tint >> shift) & 0xFFu) * ((tint >> shift) & 0xFFu) + 127u) / 255u << shift;
+        }
+        out.tint = mixed;
+        out.shading = mesh->shading;
+        out.shader = mesh->shader.HasGuid() ? mesh->shader.Get() : nullptr;
+        out.shaderParams = mesh->shaderParams;
+        out.shaderColor = mesh->shaderColor.ToABGR8888();
+    }
+    // Just under 1: laid over, and all of what its corners say showing.
+    out.opacity = std::nextafter(1.0f, 0.0f);
+    out.coat = true;
+    return true;
+}
+
+void TerrainComponent::CoatCorner(float x, float z, Deki3D::VertexPNTCD& corner)
+{
+    const float size = Size();
+    corner.u = size > 0.0f ? x / size + 0.5f : 0.0f;
+    corner.v = size > 0.0f ? z / size + 0.5f : 0.0f;
+    const auto byte = [](float v)
+    { return static_cast<uint32_t>(std::lround(std::min(std::max(v, 0.0f), 1.0f) * 255.0f)); };
+    float rgb[3];
+    ColourAt(x, z, rgb);
+    corner.color = (corner.color & 0xFF000000u) | byte(rgb[2]) << 16 | byte(rgb[1]) << 8 | byte(rgb[0]);
+    float shares[kMaxTerrainLayers];
+    LayersAt(x, z, shares, kMaxTerrainLayers);
+    for (int layer = 0; layer < kMaxTerrainLayers; ++layer)
+    {
+        corner.data[layer] = static_cast<uint8_t>(byte(shares[layer]));
     }
 }
 
