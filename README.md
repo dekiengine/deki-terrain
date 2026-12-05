@@ -1,6 +1,6 @@
 # deki-terrain
 
-> **Experimental.** New and unreleased. The file formats may change without a
+> **Experimental.** New in 0.50. The file formats may change without a
 > migration path.
 
 Ground for the Deki engine, made in the editor: heights from a generator
