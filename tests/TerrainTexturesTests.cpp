@@ -23,6 +23,24 @@ namespace
 
 using namespace DekiTerrain;
 
+// The shader's variant is the Terrain's Detail, less what a build leaves
+// out; a relief drawn only near is a variant of its own for each step.
+TEST(TerrainTextures, TheGroundsVariantIsItsDetailLessWhatABuildLeavesOut)
+{
+    EXPECT_EQ(GroundVariant(0, true, true, 0.0f), 0);
+    EXPECT_EQ(GroundVariant(1, true, true, 0.0f), 1);
+    EXPECT_EQ(GroundVariant(2, true, true, 0.0f), 2);
+    EXPECT_EQ(GroundVariant(2, true, false, 0.0f), 1) << "no relief: High is drawn as Medium";
+    EXPECT_EQ(GroundVariant(2, false, true, 0.0f), 0) << "no photos: everything is drawn as Low";
+    EXPECT_EQ(GroundVariant(1, true, true, 12.0f), 1) << "a distance for the relief adds none";
+    EXPECT_EQ(GroundVariant(2, true, false, 12.0f), 1);
+    EXPECT_EQ(GroundVariant(2, true, true, 12.0f), 2 + 4);
+    EXPECT_EQ(GroundVariant(2, true, true, 13.0f), 2 + 4) << "to the nearest step";
+    EXPECT_EQ(GroundVariant(2, true, true, 0.5f), 2 + 1) << "one step at least";
+    EXPECT_EQ(GroundVariant(2, true, true, 500.0f), 2 + kMostReliefSteps);
+    EXPECT_LE(2 + kMostReliefSteps, 15) << "a shader has 16 variants";
+}
+
 TEST(TerrainTextures, APhotosColourIsItsAverageInAnyFormat)
 {
     const uint8_t rgb[3] = { 200, 10, 10 };

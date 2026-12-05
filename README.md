@@ -388,11 +388,14 @@ program has nothing of the steps above its own.
 
 A project can leave a part out for every terrain, in Project Settings >
 Terrain: **Photos** off draws every terrain as Low, **Relief** off draws a
-High terrain as Medium. They are for a device that cannot afford the part:
-it has its own value in its platform
+High terrain as Medium. **Relief Distance** keeps the relief but draws it
+only that near the camera, in metres (in steps of 3, up to 39): its bumps
+fade out towards there, and the ground past it is drawn as Medium. At 0
+it is drawn wherever a photo is fine enough to show any. They are for a
+device that cannot afford the part: it has its own value in its platform
 (`platforms/<id>/settings/packages/deki-terrain/terrain.json`, as
-`{ "Terrain": { "relief": false } }`), and the scenes stay as they were
-made.
+`{ "Terrain": { "reliefDistance": 12 } }`), and the scenes stay as they
+were made.
 
 ## Patches and Crags
 

@@ -11,6 +11,24 @@
 namespace DekiTerrain
 {
 
+uint8_t GroundVariant(int detail, bool photos, bool relief, float reliefDistance)
+{
+    if (!photos || detail <= 0)
+    {
+        return 0;
+    }
+    if (!relief || detail == 1)
+    {
+        return 1;
+    }
+    if (reliefDistance <= 0.0f)
+    {
+        return 2;
+    }
+    const int steps = static_cast<int>(std::lround(reliefDistance / kReliefStep));
+    return static_cast<uint8_t>(2 + std::clamp(steps, 1, kMostReliefSteps));
+}
+
 namespace
 {
 

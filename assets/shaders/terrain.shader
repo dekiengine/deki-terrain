@@ -37,7 +37,10 @@
 //
 //   uVariant   the Terrain's Detail, written into the program: 0 the
 //              layers' colours and the shape map's light alone, 1 with each
-//              layer's photo close by, 2 with the photos' relief as well
+//              layer's photo close by, 2 with the photos' relief as well,
+//              and each one over 2 that relief kBumpStep metres further
+//              from the eye and no further (TerrainTextures.h's
+//              GroundVariant)
 //   uParams.x  how many units a photo spans on the ground (0: 6)
 //   uParams.y  how far off the photos are drawn, in metres (0: 400)
 //   uParams.z  how far across the patches are where a photo is shifted, so
@@ -73,6 +76,8 @@ static const float kSharper = -0.8;     // mip levels finer the photos are read,
 static const float kBumpReach = 0.05;   // how far towards the light a photo is read again for its relief, in metres
 static const float kBump = 1.4;         // how much a photo's relief turns the strongest light
 static const float kBumpLevel = 4.0;    // the mip level from which a photo has no relief left: its texels are wider than the step
+static const float kBumpStep = 3.0;     // TerrainTextures.h's kReliefStep: the metres each uVariant over 2 draws the relief further
+static const float kBumpFade = 0.4;     // the last share of that distance over which the relief fades out
 static const float kWetAbove = 0.22;    // how far above the scene's water the ground is wet, in metres
 static const float kHorizonSide = 512.0;  // TerrainTextures.h's kHorizonMapSide
 // The photos' copies (PhotoCopies): how far across the layer pick's blobs
@@ -411,8 +416,10 @@ float4 Shade(Fragment f)
         // The relief only where the photo is fine enough to have any: far
         // off, or seen at a shallow angle, a step towards the light stays
         // inside one of its texels, and the read would change nothing. Nor
-        // on a coat, lit as what it lies on.
-        const bool bumps = uVariant == 2 && uLaidOver == 0 && !wide && level < kBumpLevel;
+        // on a coat, lit as what it lies on, nor past `nearby`, where a
+        // device that cannot afford it everywhere stops it.
+        const float nearby = float(uVariant - 2) * kBumpStep;
+        const bool bumps = uVariant >= 2 && uLaidOver == 0 && !wide && level < kBumpLevel && (uVariant == 2 || away < nearby);
         const Copies copies = PhotoCopies(at, laid, toward, patches);
         photo = half3(0.0h, 0.0h, 0.0h);
         const half4 most = max(weights.low, weights.high);
@@ -440,6 +447,10 @@ float4 Shade(Fragment f)
         const half far = half(smoothstep(reach * kFadeFrom, reach, away));
         photo = lerp(photo, half3(0.5h, 0.5h, 0.5h), far);
         relief *= half(kBump) * (half(1.0) - far) * half(saturate(kBumpLevel - level));
+        if (uVariant > 2)
+        {
+            relief *= half(saturate((nearby - away) / (nearby * kBumpFade)));
+        }
     }
 
     // Snowy as the scene's weather says (deki-3d's SnowOn), settled by the

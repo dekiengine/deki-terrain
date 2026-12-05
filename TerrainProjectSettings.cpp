@@ -12,7 +12,7 @@ TerrainParts DrawnTerrainParts()
     // the panel is drawn at once.
     if (const auto* settings = Deki::SettingsRegistry::Instance().Get<TerrainProjectSettings>())
     {
-        return { settings->photos, settings->relief };
+        return { settings->photos, settings->relief, settings->reliefDistance };
     }
     // On a device there is no registry: the values come from
     // project_data.bin, once. "Terrain" is the settings' section.
@@ -27,6 +27,11 @@ TerrainParts DrawnTerrainParts()
         if (Deki::ProjectSettings::ReadPackageSettingBool("Terrain", "relief", on))
         {
             parts.relief = on;
+        }
+        float metres = 0.0f;
+        if (Deki::ProjectSettings::ReadPackageSettingFloat("Terrain", "reliefDistance", metres))
+        {
+            parts.reliefDistance = metres;
         }
         return parts;
     }();

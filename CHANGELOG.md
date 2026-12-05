@@ -32,6 +32,13 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
   the photos are drawn to 400 m. The Mesh's Shader Params Y sets how far,
   in metres. A pixel still reads one photo; the relief is read only near,
   where the photo is fine.
+- **Relief Distance, a project setting** (the Terrain section): how far
+  from the camera a High terrain's relief is drawn, in metres, in steps
+  of 3 up to 39. Its bumps fade out towards there and the ground past it
+  is drawn as Medium, so a device that cannot afford the relief on all
+  the ground keeps it where it shows most, with its own value. 0, the
+  default, draws it as before. `GroundVariant` is the shader variant a
+  terrain is drawn with.
 - **Photos and Relief, project settings** (the Terrain section): each
   turns one part of the ground's look off for every terrain, whatever its
   Detail. Relief off draws a High terrain as Medium, one image read less

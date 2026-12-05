@@ -37,6 +37,19 @@ constexpr int kMaxTerrainLayers = 8;
 /// stands for. As terrain.shader's kCoatAbove.
 constexpr float kCoatAbove = 2.0f;
 
+/// terrain.shader's uVariant: 0 to 2 are a Terrain's Detail, and each one
+/// over 2 is Detail High with its relief drawn to kReliefStep metres more
+/// from the eye and no further.
+constexpr float kReliefStep = 3.0f;
+constexpr int kMostReliefSteps = 13;
+
+/// terrain.shader's uVariant for a terrain whose Detail is `detail` (0 Low,
+/// 1 Medium, 2 High), less what a build leaves out (TerrainProjectSettings):
+/// without `photos` it is Low, without `relief` Medium at most, and a
+/// `reliefDistance` over 0 draws the relief no further from the eye than
+/// that, in metres, to the nearest step.
+DEKI_TERRAIN_API uint8_t GroundVariant(int detail, bool photos, bool relief, float reliefDistance);
+
 /// The most masks a terrain has, and the longest a mask's name is, its end
 /// counted.
 constexpr int kMaxTerrainMasks = 16;

@@ -350,16 +350,7 @@ void TerrainComponent::RefreshTextures()
     // terrain.shader's uVariant: how much detail its program has, less the
     // parts this build leaves out.
     const TerrainParts parts = DrawnTerrainParts();
-    TerrainDetail drawn = detail;
-    if (!parts.relief && drawn == TerrainDetail::High)
-    {
-        drawn = TerrainDetail::Medium;
-    }
-    if (!parts.photos)
-    {
-        drawn = TerrainDetail::Low;
-    }
-    ground.shaderVariant = static_cast<uint8_t>(drawn);
+    ground.shaderVariant = GroundVariant(static_cast<int>(detail), parts.photos, parts.relief, parts.reliefDistance);
     for (const Deki3D::Texture3D*& texture : ground.shaderTextures)
     {
         texture = nullptr;

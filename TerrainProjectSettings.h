@@ -28,6 +28,12 @@ public:
                  "drawn as with Detail Medium: one image read less for every pixel of ground.")
     DEKI_EXPORT
     bool relief = true;
+
+    DEKI_TOOLTIP("How far from the camera the relief is drawn, in metres: in steps of 3, up to 39. Its bumps fade "
+                 "out towards there, and the ground past it is drawn as with Detail Medium. 0: wherever a photo is "
+                 "fine enough to show any.")
+    DEKI_EXPORT
+    float reliefDistance = 0.0f;
 };
 
 /// The parts of the ground's look this build draws.
@@ -35,6 +41,7 @@ struct TerrainParts
 {
     bool photos = true;
     bool relief = true;
+    float reliefDistance = 0.0f;
 };
 
 /// TerrainProjectSettings as this build has it: the editor's follow the
