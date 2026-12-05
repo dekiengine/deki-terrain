@@ -133,6 +133,14 @@ Each layer's photo goes to the shader too, as it is, in one array: a
 512 x 512 image a layer, against the photo's own average colour. How it
 draws them is the shader's.
 
+A photo's alpha is the layer's **height**: black its lowest, white its
+highest. The relief (Detail High) is lit from it, so a stone's lit side
+follows the sun. Paint such a photo with no light in it, no cast shadows
+and no lit sides: the ground lights it. A photo without an alpha, or with
+one that is the same all over, has its brightness taken as its height,
+which is right for a photo with no light of its own in it and wrong for
+one with shadows painted in, as a shadow then reads as a hole.
+
 ## Drawing it
 
 The terrain bakes data; the Mesh's **Shader** decides the look.
@@ -145,7 +153,7 @@ other shader can draw a terrain from what it is given:
 | `f.data0`, `f.data1` | Each corner's layers, a share each adding up to 1, blended between the corners: layer 0 in `f.data0.x`, layer 3 in `f.data0.w`, layer 4 in `f.data1.x`, up to layer 7. Draw each by its share as you like: a texture of its own, a colour of its own. |
 | `f.albedo` | The colour the corners' layers mix to, with the ground's patches and shade (the vertex colour: what a build without a GPU draws). |
 | `uTexture1` | The shape map (1024 x 1024): which way the ground faces, its normal's x and z as 0 to 1 (rg), how much its crags' hollows darken it, over 1.25 (b), and the layer pick (a): smooth noise in blobs a few metres across, each value as common as any other, to choose one layer by where several lie. Texel i of a side is at i / 1023 of the ground, as a corner's u is. Made from the finest heights, so the ground is lit the same at any level of detail. |
-| `uTextureArray` | Each layer's photo, an image a layer by its number (512 x 512, uncompressed, mipmapped), against the photo's own average colour, halved: 0.5 where it is its average. Twice it times `f.albedo` is the photo with the ground's patches and shade. `uTextures` bit 6 says it is there: a terrain whose layers have no photos has none. |
+| `uTextureArray` | Each layer's photo, an image a layer by its number (512 x 512, uncompressed, mipmapped), against the photo's own average colour, halved: 0.5 where it is its average. Twice it times `f.albedo` is the photo with the ground's patches and shade. Its alpha is the layer's height, 0 its lowest. `uTextures` bit 6 says it is there: a terrain whose layers have no photos has none. |
 | `uTexture3` to `uTexture6` | The Terrain's own Shader textures. |
 
 terrain.shader draws the corners' colour, lit by the scene's lights at its
@@ -288,7 +296,8 @@ before, near pieces are drawn finer than far ones and pieces behind the
 camera not at all, no crack opens round a hole at any level, and `Sample`
 agrees with the corners.
 `tests/TerrainTexturesTests.cpp`: a photo's colour is its average, from any
-texel format, and a missing one is grey; each corner carries its layers, up
+texel format, and a missing one is grey; a layer texture's alpha is its
+photo's height, or its brightness when the photo has none; each corner carries its layers, up
 to the eighth, adding up to 255, and the colour they mix to; no weights is
 the first layer; the shape map faces as the ground does; the rules lay the
 ground, rock and snow, more bare earth lays more earth, and a rule's layer
@@ -357,7 +366,8 @@ with, where its shader is terrain.shader (its `uVariant`). **Low**: the
 layers' colours and the shape map's light alone, the cheapest. **Medium**
 (the default): each layer's photo close by, one read a pixel, two near an
 edge between layers. **High**: each layer's relief as well, so its bumps
-catch the sun as bump mapping has them, for one more read a layer. A
+catch the sun as bump mapping has them, for one more read a layer: the
+layer's height (its photo's alpha) here against a step towards the sun. A
 program has nothing of the steps above its own.
 
 A project can leave a part out for every terrain, in Project Settings >

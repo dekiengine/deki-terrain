@@ -215,29 +215,29 @@ Copies PhotoCopies(float2 at, float2 laid, float2 toward, float metres)
 }
 
 // Layer `layer`'s photo where `copies` has it, at mip level `level`
-// (PhotoLevel). Where two copies meet, the lighter, as what stands higher,
-// takes over first, so the edge keeps the photos' contrast rather than a
-// faded mix of both. In `shown` the copy that shows most there, alone, and
-// in `there` where to read that copy a step towards the light: its relief
-// stands for both, for one read rather than two.
-half3 LayerPhoto(Copies copies, float layer, float level, out half3 shown, out float2 there)
+// (PhotoLevel), its height in the alpha (BuildLayerTextures). Where two
+// copies meet, the one that stands higher takes over first, so the edge
+// keeps the photos' shapes rather than a faded mix of both. In `shown` the
+// height of the copy that shows most there, alone, and in `there` where to
+// read that copy a step towards the light: its relief stands for both, for
+// one read rather than two.
+half4 LayerPhoto(Copies copies, float layer, float level, out half shown, out float2 there)
 {
-    half3 read = half3(0.0h, 0.0h, 0.0h);
+    half4 read = half4(0.0h, 0.0h, 0.0h, 0.0h);
     if (copies.blend < half(1.0))
     {
-        read = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(copies.first, layer), level).rgb);
+        read = half4(uTextureArray.SampleLevel(uTextureArraySampler, float3(copies.first, layer), level));
     }
-    shown = read;
+    shown = read.a;
     there = copies.firstThere;
     if (copies.blend > half(0.0))
     {
-        const half3 next = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(copies.second, layer), level).rgb);
-        const half lead = (Brightness(next) - Brightness(read)) * half(kCopyContrast) * copies.blend *
-                          (half(1.0) - copies.blend) * half(4.0);
+        const half4 next = half4(uTextureArray.SampleLevel(uTextureArraySampler, float3(copies.second, layer), level));
+        const half lead = (next.a - read.a) * half(kCopyContrast) * copies.blend * (half(1.0) - copies.blend) * half(4.0);
         const half mixed = saturate(copies.blend + lead);
         if (mixed > half(0.5))
         {
-            shown = next;
+            shown = next.a;
             there = copies.secondThere;
         }
         read = lerp(read, next, mixed);
@@ -287,23 +287,24 @@ LayerWeights WeighLayers(half4 low, half4 high, half pick)
 }
 
 // Adds layer `layer`'s photo by `weight`, when it has any, and its relief
-// when `bumps`: its brightness, which stands in for height, here against a
-// step towards the strongest light (LayerPhoto's there). Each layer's own
-// relief, by the same weight as its photo: the blended photo against one
-// layer's a step away read as a bump along every edge between layers, a
-// bright band.
+// when `bumps`: its height here against a step towards the strongest light
+// (LayerPhoto's there), so a side that faces the light is lit and one that
+// faces away is dark, wherever the light stands. Each
+// layer's own relief, by the same weight as its photo: the blended photo
+// against one layer's a step away read as a bump along every edge between
+// layers, a bright band.
 void AddLayer(half weight, float layer, Copies copies, float level, bool bumps, inout half3 photo,
               inout half relief)
 {
     if (weight > half(0.0))
     {
-        half3 shown;
+        half shown;
         float2 there;
-        photo += LayerPhoto(copies, layer, level, shown, there) * weight;
+        photo += LayerPhoto(copies, layer, level, shown, there).rgb * weight;
         if (bumps)
         {
-            const half3 stepped = half3(uTextureArray.SampleLevel(uTextureArraySampler, float3(there, layer), level).rgb);
-            relief += (Brightness(shown) - Brightness(stepped)) * weight;
+            const half stepped = half(uTextureArray.SampleLevel(uTextureArraySampler, float3(there, layer), level).a);
+            relief += (shown - stepped) * weight;
         }
     }
 }

@@ -439,7 +439,6 @@ TEST(TerrainTextures, ALayerTextureIsItsPhotoAgainstItsAverage)
         {
             sum[ch] += layers[i * 4 + ch];
         }
-        EXPECT_EQ(layers[i * 4 + 3], 255);
     }
     for (int ch = 0; ch < 3; ++ch)
     {
@@ -452,11 +451,39 @@ TEST(TerrainTextures, ALayerTextureIsItsPhotoAgainstItsAverage)
     EXPECT_EQ(layers[light + 2], 255);  // twice its average, past the most a texel holds
     EXPECT_NEAR(layers[dark], 64, 1);
     EXPECT_NEAR(layers[dark + 2], 0, 1);
+    // The photo has no height of its own, so how bright it is stands in.
+    EXPECT_NEAR(layers[light + 3], 199, 1);
+    EXPECT_NEAR(layers[dark + 3], 57, 1);
     // A layer without a photo is its average all over.
     for (size_t i = kImage; i < kImage * 2; ++i)
     {
         ASSERT_EQ(layers[i], 128);
     }
+}
+
+TEST(TerrainTextures, ALayerTexturesAlphaIsItsPhotosHeight)
+{
+    // One colour all over, and a height in the alpha: low in the upper
+    // half, high in the lower, which is dark where it stands high.
+    std::vector<uint8_t> photo(8 * 8 * 4);
+    for (size_t i = 0; i < 64; ++i)
+    {
+        const bool high = (i / 8) >= 4;
+        photo[i * 4] = high ? 40 : 200;
+        photo[i * 4 + 1] = high ? 40 : 200;
+        photo[i * 4 + 2] = high ? 40 : 200;
+        photo[i * 4 + 3] = high ? 230 : 20;
+    }
+    const GroundImage photos[1] = { GroundImage{ photo.data(), 8, 8, Deki3D::TexelFormat::RGBA8888 } };
+    Deki::Buffer<uint8_t> layers;
+    ASSERT_TRUE(BuildLayerTextures(photos, 1, layers));
+    const size_t low = (static_cast<size_t>(kLayerTextureSide) / 8 * kLayerTextureSide + kLayerTextureSide / 2) * 4;
+    const size_t high =
+        (static_cast<size_t>(kLayerTextureSide) * 7 / 8 * kLayerTextureSide + kLayerTextureSide / 2) * 4;
+    // The height as the photo gives it, not the brightness, which would
+    // have the dark half the lower.
+    EXPECT_NEAR(layers[low + 3], 20, 1);
+    EXPECT_NEAR(layers[high + 3], 230, 1);
 }
 
 TEST(TerrainTextures, TheLayerPickTakesEveryValueAsOftenAsAnother)

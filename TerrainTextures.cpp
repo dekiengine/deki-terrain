@@ -190,11 +190,13 @@ bool BuildLayerTextures(const GroundImage* photos, int count, Deki::Buffer<uint8
         const int taps = std::clamp(std::max(photo->width, photo->height) / kSide, 1, 4);
         const float share = 1.0f / static_cast<float>(taps * taps);
         double sum[3] = { 0.0, 0.0, 0.0 };
+        float lowest = 255.0f;
+        float highest = 0.0f;
         for (int y = 0; y < kSide; ++y)
         {
             for (int x = 0; x < kSide; ++x)
             {
-                float c[3] = { 0.0f, 0.0f, 0.0f };
+                float c[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
                 for (int ty = 0; ty < taps; ++ty)
                 {
                     for (int tx = 0; tx < taps; ++tx)
@@ -205,16 +207,26 @@ bool BuildLayerTextures(const GroundImage* photos, int count, Deki::Buffer<uint8
                         c[0] += t.r;
                         c[1] += t.g;
                         c[2] += t.b;
+                        c[3] += t.a;
                     }
                 }
-                float* to = &rgb[(static_cast<size_t>(y) * kSide + x) * 3];
+                const size_t i = static_cast<size_t>(y) * kSide + x;
+                float* to = &rgb[i * 3];
                 for (int ch = 0; ch < 3; ++ch)
                 {
                     to[ch] = c[ch] * share;
                     sum[ch] += to[ch];
                 }
+                // Its alpha is kept in the image meanwhile.
+                const float alpha = c[3] * share;
+                image[i * 4 + 3] = static_cast<uint8_t>(std::clamp(alpha + 0.5f, 0.0f, 255.0f));
+                lowest = std::min(lowest, alpha);
+                highest = std::max(highest, alpha);
             }
         }
+        // An alpha that changes across the photo is its height. One that
+        // does not says nothing, and the photo's brightness stands in.
+        const bool ownHeight = highest - lowest > 1.0f;
         // Against its own average, halved; a channel the photo has none of
         // is its average all over.
         float scale[3];
@@ -230,7 +242,11 @@ bool BuildLayerTextures(const GroundImage* photos, int count, Deki::Buffer<uint8
                 const float v = scale[ch] > 0.0f ? rgb[i * 3 + ch] * scale[ch] : 128.0f;
                 image[i * 4 + ch] = static_cast<uint8_t>(std::clamp(v + 0.5f, 0.0f, 255.0f));
             }
-            image[i * 4 + 3] = 255;
+            if (!ownHeight)
+            {
+                const float brightness = 0.299f * image[i * 4] + 0.587f * image[i * 4 + 1] + 0.114f * image[i * 4 + 2];
+                image[i * 4 + 3] = static_cast<uint8_t>(std::clamp(brightness + 0.5f, 0.0f, 255.0f));
+            }
         }
     }
     return true;

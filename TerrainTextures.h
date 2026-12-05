@@ -66,9 +66,12 @@ constexpr int kLayerTextureSide = 512;
 /// photo's own average colour, halved: 128 where it is its average, 255
 /// where it is twice as light. The corners' colour already has each layer's
 /// average, with the ground's patches and shade, so twice this times it is
-/// the photo again, patches and shade and all. A missing photo is 128 all
-/// over: its corners' colour. False, with a log line, when there is no
-/// memory for them.
+/// the photo again, patches and shade and all. The alpha is the layer's
+/// height, 0 its lowest and 255 its highest, which the relief is lit from:
+/// the photo's own alpha when it changes across the photo, or else how
+/// bright the photo is there, which is right only for a photo with no light
+/// of its own in it. A missing photo is 128 all over: its corners' colour,
+/// and flat. False, with a log line, when there is no memory for them.
 DEKI_TERRAIN_API bool BuildLayerTextures(const GroundImage* photos, int count, Deki::Buffer<uint8_t>& out);
 
 /// What a terrain's paint and shape map are made from.

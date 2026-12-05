@@ -6,6 +6,13 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Added
+- **A layer's height, in its photo's alpha.** The relief (Detail High) is
+  lit from it: the height here against a step towards the sun, so a
+  stone's lit side follows the sun through the day. It was lit from the
+  photo's brightness, which took a shadow painted into a photo for a hole.
+  A photo without an alpha is drawn as before. Where two copies of a photo
+  meet, the higher one shows first. Baked terrains are baked again (asset
+  version 12).
 - **The ground's photos reach across the valley.** They ended 140 m away,
   fading from 40 m, and a far hill was flat colour. Now from 40 m on a
   photo is laid 6 times larger, on all the ground by 110 m, so its
