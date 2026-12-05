@@ -11,7 +11,10 @@
 //              ground shows there
 //   f.data0    each corner's layers, a share each, adding up to 1, blended
 //   f.data1    between the corners: layer 0 in f.data0.x, layer 3 in
-//              f.data0.w, layer 4 in f.data1.x, up to layer 7
+//              f.data0.w, layer 4 in f.data1.x, up to layer 7. On a foot
+//              drawn as the ground, f.data1.w is how far over the ground
+//              it is there, over kCoatAbove, and layer 7's share is what
+//              the others leave
 //   uTexture1  the shape map: which way the ground faces, its normal's x and
 //              z as 0 to 1 (rg), how much its crags' hollows darken it,
 //              over 1.25 (b), and the layer pick: smooth noise in blobs a
@@ -62,6 +65,8 @@ static const float kWideLevels = 2.585;  // log2(kWide): the mip levels finer a 
 static const float kEdge = 0.15;        // the layers' window, in shares, either side of the layer pick
 static const float kCoatEdge = 3.0;     // how much sharper a coat's edge is drawn than its corners' alpha fades
 static const float kCoatGrain = 3.0;    // how far the ground's light and dark moves that edge
+static const float kCoatAbove = 2.0;    // TerrainTextures.h's kCoatAbove: how far over the ground a coat's f.data1.w of 1 is
+static const float kCoatLean = 0.25;    // the least a coat's surface counts as facing up: one leaning over further is drawn as this
 static const float kTrim = 0.02;        // taken off each share first: a corner's rounding leaves no room
 static const float kPhotoSide = 512.0;  // TerrainTextures.h's kLayerTextureSide
 static const float kSharper = -0.8;     // mip levels finer the photos are read, for ground seen at a shallow angle
@@ -117,11 +122,12 @@ half SeenOverHorizon(float2 uv, float3 toward, float away)
 // as the finest ground would, whatever level of detail draws it, and the
 // GPU works out one light a pixel rather than every one. Behind a mountain
 // (SeenOverHorizon) its share there is taken away. Lit any other way, the
-// shading model's light as it is.
+// shading model's light as it is; and on a coat, whose corners are those of
+// what it lies on: it is lit as that is, a rock's dark side to the ground.
 half3 GroundLight(Fragment f, half3 n, half relief, float away)
 {
     half3 light = f.light;
-    if (uShading != 1 || uHasNormals == 0)
+    if (uShading != 1 || uHasNormals == 0 || uLaidOver != 0)
     {
         return light;
     }
@@ -329,6 +335,22 @@ half Shows(Fragment f, half grain)
     return saturate((f.albedo.a - half(0.5)) * half(kCoatEdge) + (grain - half(0.5)) * half(kCoatGrain) + half(0.5));
 }
 
+// Where on the ground the photos are read for a pixel: where it is. On a
+// coat, as far along the ground from where its surface meets it as the
+// pixel is up that surface: the ground, folded up what stands in it. Read
+// from above, a photo on a steep side would be drawn out in streaks.
+float2 PhotoPlace(Fragment f)
+{
+    if (uLaidOver == 0)
+    {
+        return f.position.xz;
+    }
+    // Up a side leaning back by its normal's y, a height of 1 is that much
+    // along the ground already.
+    const float above = float(f.data1.w) * kCoatAbove;
+    return f.position.xz - float2(f.normal.xz) * (above / max(1.0 + float(f.normal.y), kCoatLean));
+}
+
 float4 Shade(Fragment f)
 {
     // Without the shape map, the terrain's colours as the shading model
@@ -348,10 +370,21 @@ float4 Shade(Fragment f)
     // The shape map where this pixel is, between its texels.
     const float2 at = (f.uv * (kMapSide - 1.0) + 0.5) / kMapSide;
     const half4 shape = half4(uTexture1.Sample(uTexture1Sampler, at));
-    const half2 nxz = shape.rg * half(2.0) - half(1.0);
-    const half3 own = half3(nxz.x, sqrt(saturate(half(1.0) - dot(nxz, nxz))), nxz.y);
-    // Unit already, and the normal matrix only turns it.
-    const half3 n = mul(half3x3((float3x3)uNormalMatrix), own);
+    // Which way the surface faces: a coat as what it lies on does, the
+    // ground as the shape map has it.
+    half3 n = f.normal;
+    half4 high = f.data1;
+    if (uLaidOver == 0)
+    {
+        const half2 nxz = shape.rg * half(2.0) - half(1.0);
+        const half3 own = half3(nxz.x, sqrt(saturate(half(1.0) - dot(nxz, nxz))), nxz.y);
+        // Unit already, and the normal matrix only turns it.
+        n = mul(half3x3((float3x3)uNormalMatrix), own);
+    }
+    else
+    {
+        high.w = saturate(half(1.0) - dot(f.data0, half4(1.0h, 1.0h, 1.0h, 1.0h)) - dot(high.xyz, half3(1.0h, 1.0h, 1.0h)));
+    }
 
     // The layers' photo, half way (its average, no change) where there is
     // none, and its relief (Detail High).
@@ -361,11 +394,11 @@ float4 Shade(Fragment f)
     const float away = length(uEye - world);
     const float span = uParams.x > 0.0 ? uParams.x : 6.0;
     const float reach = uParams.y > 0.0 ? uParams.y : kReach;
-    const float2 fine = world.xz / span;
+    const float2 fine = PhotoPlace(f) / span;
     const float fineLevel = PhotoLevel(fine);
     if (uVariant != 0 && (uTextures & 64) != 0 && away < reach)
     {
-        const LayerWeights weights = WeighLayers(f.data0, f.data1, shape.a);
+        const LayerWeights weights = WeighLayers(f.data0, high, shape.a);
         // Laid larger from kWideFrom on (kWide): in the layer pick's blobs,
         // more of them the further off, so a pixel still reads one photo
         // and the two sizes meet along wavy edges, as layers do.
@@ -377,8 +410,9 @@ float4 Shade(Fragment f)
         const float2 toward = -uLightDirection[0].xz * (kBumpReach / span);
         // The relief only where the photo is fine enough to have any: far
         // off, or seen at a shallow angle, a step towards the light stays
-        // inside one of its texels, and the read would change nothing.
-        const bool bumps = uVariant == 2 && !wide && level < kBumpLevel;
+        // inside one of its texels, and the read would change nothing. Nor
+        // on a coat, lit as what it lies on.
+        const bool bumps = uVariant == 2 && uLaidOver == 0 && !wide && level < kBumpLevel;
         const Copies copies = PhotoCopies(at, laid, toward, patches);
         photo = half3(0.0h, 0.0h, 0.0h);
         const half4 most = max(weights.low, weights.high);
@@ -410,7 +444,7 @@ float4 Shade(Fragment f)
 
     // Snowy as the scene's weather says (deki-3d's SnowOn), settled by the
     // shape map's normal, so its edge follows the ground and not the mesh's
-    // corners. Wet where the scene's water laps it (deki-3d's uWaterLevel):
+    // corners; on a coat, by what it lies on. Wet where the scene's water laps it (deki-3d's uWaterLevel):
     // darker from the water line down, as wet sand is, fading out up the
     // beach (water.shader draws its bed as dark). No snow lies on the wet
     // ground, nor under the water.

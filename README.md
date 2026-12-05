@@ -98,10 +98,15 @@ What stands in the ground can have its foot drawn as the ground, so it grows
 out of it instead of ending in a line. `GroundCoat(material)` gives the
 material the ground is drawn with as it is this frame, the Mesh's shader and
 values on it, as a coat to lay over the foot's triangles (deki-3d's
-`Material3D::coat`, `ProvideLaidOver`); `CoatCorner(x, z, corner)` fills a
-corner of them with the ground's uv, colour and layers there. The corner's
-alpha is how much of the ground shows: terrain.shader draws its edge sharper
-than that, moved by the ground's own photo. deki-placement's Ground Blend
+`Material3D::coat`, `ProvideLaidOver`); `CoatCorner(x, z, above, corner)`
+fills a corner of them with the ground's uv, colour and layers there, and
+how far over the ground it is. The corner's alpha is how much of the ground
+shows: terrain.shader draws its edge sharper than that, moved by the
+ground's own photo. The foot keeps the model's light, from its corners'
+normals: on a rock's dark side the ground on it is dark too. And the photos
+are laid along the model's surface from where it meets the ground, the
+ground folded up it, so a steep side has them at their own size and not
+drawn out in streaks. deki-placement's Ground Blend
 does all of it for a model, and a kind's Blend for objects laid with its
 brush.
 

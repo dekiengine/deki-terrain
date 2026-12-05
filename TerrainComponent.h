@@ -117,10 +117,15 @@ public:
     /// and `out` as it was, without a terrain. Ask again each frame: its
     /// textures and the Mesh's values change.
     bool GroundCoat(Deki3D::Material3D& out);
-    /// A corner of a mesh drawn with GroundCoat, over a place in the
-    /// object's own space: the ground's uv, colour and layers there. Its
-    /// position, its normal and its colour's alpha are the caller's.
-    void CoatCorner(float x, float z, Deki3D::VertexPNTCD& corner);
+    /// A corner of a mesh drawn with GroundCoat, `above` the ground at a
+    /// place in the object's own space: the ground's uv, colour and layers
+    /// there, and how far over it the corner is, so the ground's shader
+    /// can lay its textures along the model's surface from where it meets
+    /// the ground. That is kept where the last layer's share was (over
+    /// kCoatAbove; the shader takes that share as what the others leave).
+    /// Its position, its normal and its colour's alpha are the caller's:
+    /// the normal that of what it lies on, as it is lit by it.
+    void CoatCorner(float x, float z, float above, Deki3D::VertexPNTCD& corner);
 
     // The ground is drawn in squares, each at its own detail and not at all
     // off the screen. What stands on it is best kept in the same squares, a

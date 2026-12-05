@@ -188,7 +188,7 @@ bool TerrainComponent::GroundCoat(Deki3D::Material3D& out)
     return true;
 }
 
-void TerrainComponent::CoatCorner(float x, float z, Deki3D::VertexPNTCD& corner)
+void TerrainComponent::CoatCorner(float x, float z, float above, Deki3D::VertexPNTCD& corner)
 {
     const float size = Size();
     corner.u = size > 0.0f ? x / size + 0.5f : 0.0f;
@@ -204,6 +204,7 @@ void TerrainComponent::CoatCorner(float x, float z, Deki3D::VertexPNTCD& corner)
     {
         corner.data[layer] = static_cast<uint8_t>(byte(shares[layer]));
     }
+    corner.data[kMaxTerrainLayers - 1] = static_cast<uint8_t>(byte(above / kCoatAbove));
 }
 
 int32_t TerrainComponent::FindMask(const char* name)

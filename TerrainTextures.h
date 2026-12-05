@@ -31,6 +31,12 @@ namespace DekiTerrain
 /// The most layers a terrain has: a byte each in a corner's eight
 /// (Deki3D::VertexPNTCD::data).
 constexpr int kMaxTerrainLayers = 8;
+
+/// The most a corner of the ground's coat (TerrainComponent::CoatCorner) is
+/// told to be over the ground, in the terrain's units: what its byte's 255
+/// stands for. As terrain.shader's kCoatAbove.
+constexpr float kCoatAbove = 2.0f;
+
 /// The most masks a terrain has, and the longest a mask's name is, its end
 /// counted.
 constexpr int kMaxTerrainMasks = 16;
