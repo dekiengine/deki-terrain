@@ -6,6 +6,13 @@ Notable changes to `deki-terrain`. Engine and editor changes are in the
 ## Unreleased
 
 ### Added
+- **The ground's photos reach across the valley.** They ended 140 m away,
+  fading from 40 m, and a far hill was flat colour. Now from 40 m on a
+  photo is laid 6 times larger, on all the ground by 110 m, so its
+  brushwork still shows where it would have blurred to its average, and
+  the photos are drawn to 400 m. The Mesh's Shader Params Y sets how far,
+  in metres. A pixel still reads one photo; the relief is read only near,
+  where the photo is fine.
 - **Photos and Relief, project settings** (the Terrain section): each
   turns one part of the ground's look off for every terrain, whatever its
   Detail. Relief off draws a High terrain as Medium, one image read less

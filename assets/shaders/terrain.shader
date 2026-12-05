@@ -33,12 +33,13 @@
 //              layers' colours and the shape map's light alone, 1 with each
 //              layer's photo close by, 2 with the photos' relief as well
 //   uParams.x  how many units a photo spans on the ground (0: 6)
+//   uParams.y  how far off the photos are drawn, in metres (0: 400)
 //   uParams.z  how far across the patches are where a photo is shifted, so
 //              its repeats do not line up, in metres (0: 12; under 0 never:
 //              the photo repeats as it is)
 //
 // A pixel reads one photo, two near the wavy edge where layers meet, and
-// none far off, so the one-core GPU of a small handheld keeps up. Its
+// none past uParams.y, so the one-core GPU of a small handheld keeps up. Its
 // colours, light and shares are half (16-bit where the GPU has it, twice
 // as fast); where it is and its photos' uvs stay float. Which
 // layers a pixel takes are picked by their shares against the shape map's
@@ -46,8 +47,15 @@
 
 static const float kMapSide = 1024.0;   // TerrainTextures.h's kShapeMapSide
 static const float kShadeRange = 1.25;  // kGroundShadeRange
-static const float kDetailNear = 40.0;  // metres: the photos in full up to here
-static const float kDetailFar = 140.0;  // and gone from here on, where their repeats would show
+static const float kReach = 400.0;      // metres: how far off the photos are drawn when uParams.y is 0
+static const float kFadeFrom = 0.6;     // the share of that from which they fade to the layers' colours
+// Far off a photo is finer than the pixels and blurs to its average. So from
+// kWideFrom metres on it is laid kWide times larger, on all the ground by
+// kWideTo: its brushwork is still there to see on a hill across the valley.
+static const float kWideFrom = 40.0;
+static const float kWideTo = 110.0;
+static const float kWide = 6.0;
+static const float kWideLevels = 2.585;  // log2(kWide): the mip levels finer a photo laid larger is read
 static const float kEdge = 0.15;        // the layers' window, in shares, either side of the layer pick
 static const float kTrim = 0.02;        // taken off each share first: a corner's rounding leaves no room
 static const float kPhotoSide = 512.0;  // TerrainTextures.h's kLayerTextureSide
@@ -331,17 +339,26 @@ float4 Shade(Fragment f)
     const float3 world = f.position;
     const float away = length(uEye - world);
     const float span = uParams.x > 0.0 ? uParams.x : 6.0;
-    const float2 laid = world.xz / span;
-    const float level = PhotoLevel(laid);
-    if (uVariant != 0 && (uTextures & 64) != 0 && away < kDetailFar)
+    const float reach = uParams.y > 0.0 ? uParams.y : kReach;
+    const float2 fine = world.xz / span;
+    const float fineLevel = PhotoLevel(fine);
+    if (uVariant != 0 && (uTextures & 64) != 0 && away < reach)
     {
         const LayerWeights weights = WeighLayers(f.data0, f.data1, shape.a);
+        // Laid larger from kWideFrom on (kWide): in the layer pick's blobs,
+        // more of them the further off, so a pixel still reads one photo
+        // and the two sizes meet along wavy edges, as layers do.
+        const bool wide = smoothstep(kWideFrom, kWideTo, away) > float(shape.a);
+        const float2 laid = wide ? fine / kWide : fine;
+        const float level = wide ? fineLevel - kWideLevels : fineLevel;
+        // Its patches as much larger, so each still shows a whole photo.
+        const float patches = uParams.z >= 0.0 && wide ? (uParams.z > 0.0 ? uParams.z : kCopyMetres) * kWide : uParams.z;
         const float2 toward = -uLightDirection[0].xz * (kBumpReach / span);
         // The relief only where the photo is fine enough to have any: far
         // off, or seen at a shallow angle, a step towards the light stays
         // inside one of its texels, and the read would change nothing.
-        const bool bumps = uVariant == 2 && level < kBumpLevel;
-        const Copies copies = PhotoCopies(at, laid, toward, uParams.z);
+        const bool bumps = uVariant == 2 && !wide && level < kBumpLevel;
+        const Copies copies = PhotoCopies(at, laid, toward, patches);
         photo = half3(0.0h, 0.0h, 0.0h);
         const half4 most = max(weights.low, weights.high);
         // In half a weight of 1 can come out a little under it.
@@ -364,8 +381,8 @@ float4 Shade(Fragment f)
             AddLayer(weights.high.z, 6.0, copies, level, bumps, photo, relief);
             AddLayer(weights.high.w, 7.0, copies, level, bumps, photo, relief);
         }
-        // Far off it fades to the layers' colours alone.
-        const half far = half(smoothstep(kDetailNear, kDetailFar, away));
+        // Towards where they end the photos fade to the layers' colours alone.
+        const half far = half(smoothstep(reach * kFadeFrom, reach, away));
         photo = lerp(photo, half3(0.5h, 0.5h, 0.5h), far);
         relief *= half(kBump) * (half(1.0) - far) * half(saturate(kBumpLevel - level));
     }

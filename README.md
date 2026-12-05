@@ -155,9 +155,14 @@ photo where it lies. Laid end to end by their shares, the layers are read
 over a small window round the shape map's layer pick, each weighing as much
 of the window as it covers: one read away from an edge between layers, the
 layers either side blended across it, and layers meet along a wavy edge
-that nowhere jumps. Their colours blend smoothly as the corners have them. Past 140 m it reads none, fading to the corners'
-colours from 40 m, where a photo's repeats would show. `uParams.x` (the Mesh's **Shader
-Params** X) is how many units a photo spans on the ground, 6 when 0. So a
+that nowhere jumps. Their colours blend smoothly as the corners have them. Far off a photo is
+finer than the pixels and would blur to its average, so from 40 m on it is
+laid 6 times larger, on all the ground by 110 m: its brushwork is still
+there to see on a hill across the valley. The two sizes meet along wavy
+edges, as layers do, and a pixel still reads one photo. Past `uParams.y`
+metres (the Mesh's **Shader Params** Y, 400 when 0) it reads none, fading
+to the corners' colours over the last 40% of that. `uParams.x` (Shader
+Params X) is how many units a photo spans on the ground, 6 when 0. So a
 photo's repeats do not line up in rows from afar, the ground is split into
 wavy patches, each with the photo mirrored and shifted its own way, blended
 into the next at their edge: `uParams.z` is how far across the patches are,
