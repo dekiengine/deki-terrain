@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -199,10 +200,32 @@ TEST(TerrainTextures, TheShapeMapFacesAsTheGroundDoes)
     Deki::Buffer<uint8_t> shape;
     ASSERT_TRUE(BuildShapeMap(spec, shape));
     ASSERT_EQ(shape.Count(), static_cast<size_t>(kShapeMapSide) * kShapeMapSide * 4);
-    const uint8_t* texel = shape.Data() + (static_cast<size_t>(500) * kShapeMapSide + 300) * 4;
+    uint8_t* texel = shape.Data() + (static_cast<size_t>(500) * kShapeMapSide + 300) * 4;
     EXPECT_NEAR(texel[0], 128, 1) << "flat ground faces up";
     EXPECT_NEAR(texel[1], 128, 1);
     EXPECT_NEAR(texel[2], 204, 1) << "no crags: 1 over 1.25";
+
+    // Ground rising a metre a metre toward +x and falling half that toward
+    // +z faces down both: its normal is (-1, 1, 0.5) over 1.5.
+    TerrainHeights slope;
+    slope.resolution = 33;
+    slope.size = 32.0f;
+    ASSERT_TRUE(slope.heights.Allocate(static_cast<size_t>(33) * 33, Deki::Memory::External));
+    for (int z = 0; z < 33; ++z)
+    {
+        for (int x = 0; x < 33; ++x)
+        {
+            slope.heights[static_cast<size_t>(z) * 33 + x] =
+                20.0f + static_cast<float>(x) - 0.5f * static_cast<float>(z);
+        }
+    }
+    TerrainMesh ground;
+    ASSERT_TRUE(BuildTerrainMesh(slope, ground));
+    spec.surface = ground.surface.Data();
+    ASSERT_TRUE(BuildShapeMap(spec, shape));
+    texel = shape.Data() + (static_cast<size_t>(500) * kShapeMapSide + 300) * 4;
+    EXPECT_NEAR(texel[0], 43, 2) << "facing -x: (1 - 2 / 3) / 2 of 255";
+    EXPECT_NEAR(texel[1], 170, 2) << "facing +z: (1 + 1 / 3) / 2 of 255";
 }
 
 TEST(TerrainTextures, NoSurfaceOrWeightsMakesNothing)
@@ -262,10 +285,18 @@ float ShareAt(const TerrainSource& s, int layer, int x, int y)
 TEST(TerrainTextures, RulesLayTheGroundRockAndSnow)
 {
     TerrainSource low = Ground(65, 0.1f, true);
-    low.rules.bareEarth = -1.0f;  // no earth patches
+    low.rules.bareEarth = -1.0f;  // the least earth: none on this ground
     low.rules.snowLine = 0.9f;
     ASSERT_TRUE(PaintTerrainByRules(low));
-    EXPECT_GT(ShareAt(low, low.rules.ground, 8, 32), 0.95f) << "flat low ground is the ground layer";
+    // The flat half, short of where the cliff's slope reaches.
+    for (int y = 0; y < low.weightSide; ++y)
+    {
+        for (int x = 0; x < 29; ++x)
+        {
+            ASSERT_GT(ShareAt(low, low.rules.ground, x, y), 0.95f)
+                << "flat low ground is the ground layer, at " << x << ", " << y;
+        }
+    }
     EXPECT_GT(ShareAt(low, low.rules.rock, 40, 32), 0.6f) << "the cliff is rock";
 
     TerrainSource high = Ground(65, 0.95f, false);
@@ -389,6 +420,13 @@ TEST(TerrainFiles, ABakedTerrainLoadsAsItWasBaked)
               0);
 
     file.Data()[0] = 'X';
+    EXPECT_FALSE(loaded.LoadFromMemory(file.Data(), file.Count()));
+    file.Data()[0] = 'D';
+    ASSERT_TRUE(loaded.LoadFromMemory(file.Data(), file.Count()));
+    // Nor one cut short, nor one of another version.
+    EXPECT_FALSE(loaded.LoadFromMemory(file.Data(), file.Count() - 1));
+    const uint32_t newer = kTerrainAssetVersion + 1;
+    std::memcpy(file.Data() + offsetof(TerrainAssetHeader, version), &newer, sizeof(newer));
     EXPECT_FALSE(loaded.LoadFromMemory(file.Data(), file.Count()));
 }
 
@@ -598,14 +636,30 @@ TEST(TerrainFiles, AHoleIsCutFromTheGround)
     }
     EXPECT_LT(groundB, groundA * 85 / 100) << "about a quarter of the cells are gone";
     EXPECT_GT(groundB, groundA * 65 / 100);
-    // At the coarsest level the hole keeps its shape: its edge drawn fine.
-    const int coarse = b.Mesh().levels - 1;
-    uint32_t coarseB = 0;
-    for (uint32_t c = 0; c < b.Mesh().ChunkCount(); ++c)
+    // At the coarsest level the hole keeps its shape, its edge drawn fine:
+    // the ground it covers, seen from above, is the finest level's, no more
+    // over the hole and no less round it.
+    const TerrainMesh& mesh = b.Mesh();
+    const auto covered = [&](int level)
     {
-        coarseB += b.Mesh().chunks[c].indexCount[coarse];
-    }
-    EXPECT_GT(coarseB, 0u);
+        double area = 0.0;
+        for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
+        {
+            const TerrainChunk& chunk = mesh.chunks[c];
+            for (uint32_t i = 0; i < chunk.indexCount[level]; i += 3)
+            {
+                const uint32_t* t = &mesh.indices[chunk.firstIndex[level] + i];
+                const Deki::Vector3& p = mesh.vertices[t[0]].position;
+                const Deki::Vector3 u = mesh.vertices[t[1]].position - p;
+                const Deki::Vector3 v = mesh.vertices[t[2]].position - p;
+                area += std::fabs(static_cast<double>(u.z) * v.x - static_cast<double>(u.x) * v.z) * 0.5;
+            }
+        }
+        return area;
+    };
+    const double fine = covered(0);
+    EXPECT_NEAR(fine, 64.0 * 64.0 * 0.75, 64.0 * 64.0 * 0.1) << "a quarter of the ground, 64 across, is gone";
+    EXPECT_NEAR(covered(mesh.levels - 1), fine, fine * 1e-4);
     for (uint32_t i = 0; i < b.Mesh().IndexCount(); ++i)
     {
         ASSERT_LT(b.Mesh().indices[i], b.Mesh().VertexCount());

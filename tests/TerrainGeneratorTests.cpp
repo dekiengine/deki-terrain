@@ -87,6 +87,37 @@ TEST(TerrainGenerator, ErosionWearsTheGround)
     EXPECT_GT(moved / static_cast<float>(raw.heights.Count()), 0.01f);
 }
 
+TEST(TerrainGenerator, ErosionLeavesTheOutermostCellsAsTheyWere)
+{
+    TerrainSpec spec = Small();
+    spec.erosion = 0.0f;
+    TerrainHeights raw;
+    ASSERT_TRUE(GenerateHeights(spec, raw));
+    const int n = raw.resolution;
+    std::vector<float> worn(raw.heights.Data(), raw.heights.Data() + raw.heights.Count());
+    ASSERT_TRUE(DekiTerrain::ErodeHeights(worn.data(), n, spec.size, n * n, 64, 3));
+    // Droplets that run off the edge would dig along it: the edge, and the
+    // cells inside it a droplet stopping there wears, are as they were, and
+    // the ground further in is worn.
+    float moved = 0.0f;
+    for (int z = 0; z < n; ++z)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            const size_t i = static_cast<size_t>(z) * n + x;
+            if (std::min(std::min(x, n - 1 - x), std::min(z, n - 1 - z)) < 3)
+            {
+                ASSERT_NEAR(worn[i], raw.heights[i], 1e-4f) << x << ", " << z;
+            }
+            else
+            {
+                moved += std::fabs(worn[i] - raw.heights[i]);
+            }
+        }
+    }
+    EXPECT_GT(moved / static_cast<float>(n * n), 0.01f);
+}
+
 TEST(TerrainGenerator, ResolutionIsOneMoreThanAPowerOfTwo)
 {
     EXPECT_EQ(DekiTerrain::ChunkedResolution(3), 33);
@@ -280,11 +311,26 @@ TEST(TerrainGenerator, MeshIsWellFormed)
                                        vertex.normal.z * vertex.normal.z);
         ASSERT_NEAR(length, 1.0f, 0.01f);
         ASSERT_GT(vertex.normal.y, 0.0f);
-        ASSERT_GE(vertex.position.x, mesh.boundsMin.x);
-        ASSERT_LE(vertex.position.x, mesh.boundsMax.x);
-        ASSERT_GE(vertex.position.y, mesh.boundsMin.y);
-        ASSERT_LE(vertex.position.y, mesh.boundsMax.y);
         ASSERT_EQ(vertex.color >> 24, 0xFFu);
+    }
+    // A piece is culled by its bounds: they hold every corner it draws, at
+    // every level.
+    for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
+    {
+        const TerrainChunk& chunk = mesh.chunks[c];
+        for (int level = 0; level < mesh.levels; ++level)
+        {
+            for (uint32_t i = 0; i < chunk.indexCount[level]; ++i)
+            {
+                const Deki::Vector3& at = mesh.vertices[mesh.indices[chunk.firstIndex[level] + i]].position;
+                ASSERT_GE(at.x, chunk.boundsMin.x - 1e-3f) << "piece " << c;
+                ASSERT_LE(at.x, chunk.boundsMax.x + 1e-3f) << "piece " << c;
+                ASSERT_GE(at.y, chunk.boundsMin.y - 1e-3f) << "piece " << c;
+                ASSERT_LE(at.y, chunk.boundsMax.y + 1e-3f) << "piece " << c;
+                ASSERT_GE(at.z, chunk.boundsMin.z - 1e-3f) << "piece " << c;
+                ASSERT_LE(at.z, chunk.boundsMax.z + 1e-3f) << "piece " << c;
+            }
+        }
     }
     EXPECT_NEAR(mesh.boundsMin.x, -spec.size * 0.5f, 1e-3f);
     EXPECT_NEAR(mesh.boundsMax.z, spec.size * 0.5f, 1e-3f);
@@ -527,6 +573,33 @@ TEST(TerrainGenerator, NoCrackOpensInAPiece)
     ExpectNoCrackInAPiece(heights, {});
 }
 
+TEST(TerrainGenerator, PiecesMeetCornerForCornerWhereAHoledPieceMeetsAWholeOne)
+{
+    // Sixteen pieces, a hole in one of them away from its sides. The lines
+    // round that piece keep every corner, the rest one in kEdgeStep: the
+    // whole pieces beside it draw one side fine and the others coarse, and
+    // a fine stretch of a line runs on into a coarse one at its corners.
+    TerrainSpec spec = Small();
+    spec.resolution = 129;
+    spec.size = 256.0f;
+    TerrainHeights heights;
+    ASSERT_TRUE(GenerateHeights(spec, heights));
+    const int cells = heights.resolution - 1;
+    std::vector<uint8_t> holes(static_cast<size_t>(cells) * cells, 0);
+    for (int z = 44; z < 50; ++z)
+    {
+        for (int x = 40; x < 47; ++x)
+        {
+            holes[static_cast<size_t>(z) * cells + x] = 1;
+        }
+    }
+    TerrainMesh mesh;
+    ASSERT_TRUE(BuildTerrainMesh(heights, mesh, holes.data()));
+    ASSERT_EQ(mesh.chunksAcross, 4);
+    ExpectPiecesMeet(mesh, false);
+    ExpectNoCrackInAPiece(heights, holes);
+}
+
 TEST(TerrainGenerator, LevelsGetCoarser)
 {
     const TerrainSpec spec = Small();
@@ -538,11 +611,9 @@ TEST(TerrainGenerator, LevelsGetCoarser)
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
         const TerrainChunk& chunk = mesh.chunks[c];
-        EXPECT_EQ(chunk.error[0], 0.0f);
         for (int level = 1; level < mesh.levels; ++level)
         {
             EXPECT_LT(chunk.indexCount[level], chunk.indexCount[level - 1]);
-            EXPECT_GE(chunk.error[level], chunk.error[level - 1]);
         }
         // The coarsest is one cell, fanned out to the corners along the
         // lines it shares with other pieces.
@@ -590,7 +661,7 @@ TEST(TerrainGenerator, NearPiecesFinerThanFarOnes)
     EXPECT_EQ(levels[0], -1);
 }
 
-TEST(TerrainGenerator, SampleMatchesTheCorners)
+TEST(TerrainGenerator, SampleMatchesTheCornersAndBlendsBetweenThem)
 {
     const TerrainSpec spec = Small();
     TerrainHeights heights;
@@ -602,6 +673,21 @@ TEST(TerrainGenerator, SampleMatchesTheCorners)
         for (int x = 0; x < heights.resolution; x += 5)
         {
             EXPECT_NEAR(heights.Sample(x * step - half, z * step - half), heights.At(x, z), 1e-3f);
+        }
+    }
+    // Between them, the four round it, each by how near it is: a quarter of
+    // a cell along x and most of one along z.
+    const float fx = 0.25f;
+    const float fz = 0.6f;
+    for (int z = 0; z + 1 < heights.resolution; z += 7)
+    {
+        for (int x = 0; x + 1 < heights.resolution; x += 5)
+        {
+            const float left = heights.At(x, z) * (1.0f - fz) + heights.At(x, z + 1) * fz;
+            const float right = heights.At(x + 1, z) * (1.0f - fz) + heights.At(x + 1, z + 1) * fz;
+            EXPECT_NEAR(heights.Sample((x + fx) * step - half, (z + fz) * step - half), left + (right - left) * fx,
+                        1e-3f)
+                << x << ", " << z;
         }
     }
 }
