@@ -1,5 +1,7 @@
 #include "TerrainGenerator.h"
 
+#include "TerrainEquations.h"
+
 #include "deki-3d/Math3D.h"
 
 #include <deki/LogSystem.h>
@@ -18,95 +20,11 @@ namespace
 
 using Deki::Vector3;
 using Deki3D::VertexPNTCD;
+namespace E = Equations;
 
-constexpr float kTwoPi = 6.2831853f;
 // A corner's shade, ridges lighter and hollows darker, runs up to about this:
 // it is stored in v divided by it.
 constexpr float kShadeRange = 1.25f;
-// The slope of a cell, in erosion's units, on the ground its constants were
-// found on (1024 cells across 2048 units, 340 high, scaled by 4/340): water
-// wears ground of this steepness as Beyer's numbers expect.
-constexpr float kErosionSlope = 4.0f / 340.0f * 2.0f;
-
-float Smooth(float from, float to, float x)
-{
-    const float t = std::clamp((x - from) / (to - from), 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
-
-/// A number from 0 up to 1 for three whole numbers, the same every time.
-float Roll(int a, int b, int c)
-{
-    uint32_t h = static_cast<uint32_t>(a) * 374761393u + static_cast<uint32_t>(b) * 668265263u +
-                 static_cast<uint32_t>(c) * 2246822519u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    h ^= h >> 16;
-    return static_cast<float>(h & 0xFFFFFF) / 16777216.0f;
-}
-
-/// Gradient noise (Perlin's), about -1 to 1.
-float Perlin(float x, float y, int seed)
-{
-    const int ix = static_cast<int>(std::floor(x));
-    const int iy = static_cast<int>(std::floor(y));
-    const float fx = x - static_cast<float>(ix);
-    const float fy = y - static_cast<float>(iy);
-    const auto fade = [](float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); };
-    const auto corner = [seed](int cx, int cy, float dx, float dy)
-    {
-        const float angle = Roll(cx, cy, seed + 7777) * kTwoPi;
-        return std::cos(angle) * dx + std::sin(angle) * dy;
-    };
-    const float ux = fade(fx);
-    const float uy = fade(fy);
-    const float a = corner(ix, iy, fx, fy);
-    const float b = corner(ix + 1, iy, fx - 1.0f, fy);
-    const float c = corner(ix, iy + 1, fx, fy - 1.0f);
-    const float d = corner(ix + 1, iy + 1, fx - 1.0f, fy - 1.0f);
-    const float low = a + (b - a) * ux;
-    const float high = c + (d - c) * ux;
-    return (low + (high - low) * uy) * 1.4142f;
-}
-
-/// Octaves of gradient noise, each turned and moved, so none lines up with
-/// another or with the axes.
-float Fractal(float x, float y, int octaves, int seed)
-{
-    float sum = 0.0f;
-    float amplitude = 0.5f;
-    for (int i = 0; i < octaves; ++i)
-    {
-        sum += amplitude * Perlin(x, y, seed + i * 31);
-        const float nx = x * 1.6f - y * 1.2f + 19.1f;
-        const float ny = x * 1.2f + y * 1.6f + 7.3f;
-        x = nx;
-        y = ny;
-        amplitude *= 0.5f;
-    }
-    return sum;
-}
-
-/// Musgrave's ridged multifractal: sharp crests, each octave weighted by the
-/// one before, so detail gathers on the ridges and the valleys stay smooth.
-float Ridged(float x, float y, int octaves, int seed)
-{
-    float sum = 0.0f;
-    float amplitude = 0.5f;
-    float weight = 1.0f;
-    for (int i = 0; i < octaves; ++i)
-    {
-        float n = 1.0f - std::fabs(Perlin(x, y, seed + i * 17));
-        n *= n * weight;
-        weight = std::clamp(n * 1.8f, 0.0f, 1.0f);
-        sum += amplitude * n;
-        const float nx = x * 1.68f - y * 1.26f + 11.7f;
-        const float ny = x * 1.26f + y * 1.68f + 3.9f;
-        x = nx;
-        y = ny;
-        amplitude *= 0.5f;
-    }
-    return sum;
-}
 
 /// The ground's own run of chance, for the droplets.
 class Chance
@@ -151,8 +69,8 @@ void Erode(float* heights, int n, int droplets, int steps, int32_t seed)
             const float d = std::sqrt(static_cast<float>(x * x + y * y));
             if (d < kRadius)
             {
-                brush[brushCount++] = Brush{ x, y, 1.0f - d / kRadius };
-                sum += 1.0f - d / kRadius;
+                brush[brushCount++] = Brush{ x, y, E::BrushWeight(d, kRadius) };
+                sum += E::BrushWeight(d, kRadius);
             }
         }
     }
@@ -173,9 +91,7 @@ void Erode(float* heights, int n, int droplets, int steps, int32_t seed)
         const float ne = heights[i + 1];
         const float sw = heights[i + n];
         const float se = heights[i + n + 1];
-        gx = (ne - nw) * (1.0f - fy) + (se - sw) * fy;
-        gy = (sw - nw) * (1.0f - fx) + (se - ne) * fx;
-        return nw * (1.0f - fx) * (1.0f - fy) + ne * fx * (1.0f - fy) + sw * (1.0f - fx) * fy + se * fx * fy;
+        return E::HeightAndSlope(nw, ne, sw, se, fx, fy, gx, gy);
     };
 
     Chance chance(seed + 4049);
@@ -198,8 +114,8 @@ void Erode(float* heights, int n, int droplets, int steps, int32_t seed)
             float gx = 0.0f;
             float gy = 0.0f;
             const float h = sample(x, y, gx, gy);
-            dx = dx * 0.05f - gx * 0.95f;
-            dy = dy * 0.05f - gy * 0.95f;
+            dx = E::DropletHeading(dx, gx);
+            dy = E::DropletHeading(dy, gy);
             const float length = std::sqrt(dx * dx + dy * dy);
             if (length < 1e-6f)
             {
@@ -217,12 +133,12 @@ void Erode(float* heights, int n, int droplets, int steps, int32_t seed)
             float ngx = 0.0f;
             float ngy = 0.0f;
             const float dh = sample(x, y, ngx, ngy) - h;
-            const float capacity = std::max(-dh * speed * water * 4.0f, 0.01f);
+            const float capacity = E::Capacity(dh, speed, water);
             const size_t i = static_cast<size_t>(iy) * n + ix;
-            if (sediment > capacity || dh > 0.0f)
+            if (E::Deposits(sediment, capacity, dh))
             {
                 // Uphill, or carrying more than it can: it lays some down.
-                const float laid = dh > 0.0f ? std::min(dh, sediment) : (sediment - capacity) * 0.3f;
+                const float laid = E::Laid(dh, sediment, capacity);
                 sediment -= laid;
                 heights[i] += laid * (1.0f - fx) * (1.0f - fy);
                 heights[i + 1] += laid * fx * (1.0f - fy);
@@ -232,17 +148,17 @@ void Erode(float* heights, int n, int droplets, int steps, int32_t seed)
             else
             {
                 // Downhill with room to carry: it takes soil from round it.
-                const float taken = std::min((capacity - sediment) * 0.3f, -dh);
+                const float taken = E::Taken(dh, sediment, capacity);
                 for (int b = 0; b < brushCount; ++b)
                 {
                     const size_t c = static_cast<size_t>(iy + brush[b].dy) * n + (ix + brush[b].dx);
-                    const float amount = std::min(heights[c], taken * brush[b].weight);
+                    const float amount = E::TakenFrom(heights[c], taken, brush[b].weight);
                     heights[c] -= amount;
                     sediment += amount;
                 }
             }
-            speed = std::sqrt(std::max(0.0f, speed * speed - dh * 4.0f));
-            water *= 0.99f;
+            speed = E::DropletSpeed(speed, dh);
+            water = E::Evaporated(water);
         }
     }
 }
@@ -262,11 +178,11 @@ float SkySeen(const TerrainHeights& heights, int x, int z, float step)
         float steepest = 0.0f;
         for (int k = 1; k <= 12; ++k)
         {
-            const float cells = 1.0f + reach * static_cast<float>(k * k) / 144.0f;
+            const float cells = E::SkyStep(reach, k);
             const float h = heights.At(x + static_cast<int>(cx * cells), z + static_cast<int>(cz * cells));
             steepest = std::max(steepest, (h - h0) / (cells * step));
         }
-        sky += 1.0f - steepest / std::sqrt(1.0f + steepest * steepest);
+        sky += E::SkyOneWay(steepest);
     }
     return sky / 8.0f;
 }
@@ -303,7 +219,7 @@ float TerrainHeights::Sample(float x, float z) const
     const float b = At(ix + 1, iz);
     const float c = At(ix, iz + 1);
     const float d = At(ix + 1, iz + 1);
-    return (a + (b - a) * fx) * (1.0f - fz) + (c + (d - c) * fx) * fz;
+    return E::HeightBetween(a, b, c, d, fx, fz);
 }
 
 bool ErodeHeights(float* heights, int32_t resolution, float size, int32_t droplets, int32_t steps, int32_t seed)
@@ -322,7 +238,7 @@ bool ErodeHeights(float* heights, int32_t resolution, float size, int32_t drople
     // Erosion's constants were found on ground where a cell's slope is
     // this much: scaled to it, it wears the same at any resolution, size
     // and height.
-    const float scale = kErosionSlope * static_cast<float>(n - 1) / size;
+    const float scale = E::ErosionScale(n, size);
     for (int i = 0; i < n * n; ++i)
     {
         heights[i] *= scale;
@@ -335,7 +251,7 @@ bool ErodeHeights(float* heights, int32_t resolution, float size, int32_t drople
         for (int x = 0; x < n; ++x)
         {
             const int fromEdge = std::min(std::min(x, n - 1 - x), std::min(z, n - 1 - z));
-            const float keep = std::clamp(static_cast<float>(fromEdge - 2) / 6.0f, 0.0f, 1.0f);
+            const float keep = E::EdgeKeep(fromEdge);
             const size_t i = static_cast<size_t>(z) * n + x;
             heights[i] = uneroded[i] + (heights[i] - uneroded[i]) * keep;
         }
@@ -364,8 +280,7 @@ bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& out)
 
     // Only the octaves the grid can show: each is half the size of the one
     // before, and one finer than about three cells would be spikes.
-    const float cellsPerFeature = static_cast<float>(n - 1) / features;
-    const int octaves = std::clamp(static_cast<int>(std::log2(std::max(cellsPerFeature / 3.0f, 1.0f))) + 1, 1, 8);
+    const int octaves = E::OctavesShown(n, features);
 
     // The ranges, bent by a warp of the ground itself, over rolling hills.
     float lowest = 1e30f;
@@ -376,13 +291,7 @@ bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& out)
         {
             const float u = static_cast<float>(x) / static_cast<float>(n - 1) * features;
             const float v = static_cast<float>(z) / static_cast<float>(n - 1) * features;
-            const float wx = Fractal(u * 0.7f + 1.7f, v * 0.7f + 9.2f, 4, s + 300) * spec.warp;
-            const float wz = Fractal(u * 0.7f + 8.3f, v * 0.7f + 2.8f, 4, s + 400) * spec.warp;
-            const float ridge = Ridged(u + wx, v + wz, octaves, s);
-            const float hills =
-                Fractal(u * 2.0f + 3.1f + wx * 0.5f, v * 2.0f + wz * 0.5f, std::max(octaves - 1, 1), s + 100) * 0.5f +
-                0.5f;
-            const float value = ridge * mountains + hills * (0.35f + 0.25f * (1.0f - mountains));
+            const float value = E::UnshapedHeight(u, v, mountains, spec.warp, octaves, s);
             h[static_cast<size_t>(z) * n + x] = value;
             lowest = std::min(lowest, value);
             highest = std::max(highest, value);
@@ -393,10 +302,10 @@ bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& out)
     const float spread = std::max(highest - lowest, 1e-6f);
     for (int i = 0; i < n * n; ++i)
     {
-        h[i] = std::pow((h[i] - lowest) / spread, 1.6f);
+        h[i] = E::Valleys(h[i], lowest, spread);
     }
 
-    const int droplets = static_cast<int>(std::max(spec.erosion, 0.0f) * static_cast<float>(n * n));
+    const int droplets = E::Droplets(spec.erosion, n);
     if (droplets > 0 && n > 16 && spec.height > 0.0f)
     {
         for (int i = 0; i < n * n; ++i)
@@ -421,7 +330,7 @@ bool GenerateHeights(const TerrainSpec& spec, TerrainHeights& out)
     const float worn = std::max(highest - lowest, 1e-6f);
     for (int i = 0; i < n * n; ++i)
     {
-        h[i] = (h[i] - lowest) / worn * spec.height;
+        h[i] = E::Rescaled(h[i], lowest, worn, spec.height);
     }
     return true;
 }
@@ -478,8 +387,8 @@ bool WearPeaks(float* heights, int32_t resolution, float size, float steepest, f
         // raised again by the cone point up: each two sweeps, a height taken
         // from the ones before it, then from the ones after (a chamfer, so
         // the cone has eight sides).
-        const float side = std::tan(steepest * 3.14159265f / 180.0f) * cell;
-        const float diagonal = side * 1.41421356f;
+        const float side = E::ConeStep(steepest, cell);
+        const float diagonal = E::ConeDiagonal(side);
         for (int raise = 0; raise < 2; ++raise)
         {
             const auto take = [&](float& into, int x, int z, float step)
@@ -488,7 +397,7 @@ bool WearPeaks(float* heights, int32_t resolution, float size, float steepest, f
                 {
                     return;
                 }
-                into = raise ? std::max(into, at(x, z) - step) : std::min(into, at(x, z) + step);
+                into = raise ? E::Raised(into, at(x, z), step) : E::Lowered(into, at(x, z), step);
             };
             for (int z = 0; z < n; ++z)
             {
@@ -538,8 +447,8 @@ bool WearPeaks(float* heights, int32_t resolution, float size, float steepest, f
     // distance d from its top. Past where that is the whole ground's height,
     // nothing reaches. Along x, then along z, which for a dome is the same
     // as both at once.
-    const float fall = cell * cell / (2.0f * radius);
-    const int reach = std::min(n - 1, static_cast<int>(std::sqrt(std::max(highest - lowest, 0.0f) / fall)) + 1);
+    const float fall = E::DomeFall(cell, radius);
+    const int reach = E::DomeReach(highest - lowest, fall, n);
     const auto sweep = [&](bool lower)
     {
         for (int axis = 0; axis < 2; ++axis)
@@ -559,7 +468,7 @@ bool WearPeaks(float* heights, int32_t resolution, float size, float steepest, f
                     const int to = std::min(n - 1, i + reach);
                     for (int j = from; j <= to; ++j)
                     {
-                        const float drop = fall * static_cast<float>((j - i) * (j - i));
+                        const float drop = E::DomeDrop(fall, j - i);
                         best = lower ? std::min(best, line[j] + drop) : std::max(best, line[j] - drop);
                     }
                     scratch[i] = best;
@@ -944,8 +853,7 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             const float y = heights.At(x, z);
             const float hx = heights.At(x + 1, z) - heights.At(x - 1, z);
             const float hz = heights.At(x, z + 1) - heights.At(x, z - 1);
-            Vector3 normal(-hx, 2.0f * step, -hz);
-            normal.Normalize();
+            const Vector3 normal = E::CornerNormal(hx, hz, step);
 
             const float wx = static_cast<float>(x) * step;
             const float wz = static_cast<float>(z) * step;
@@ -953,11 +861,11 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
             // Hollows darker, ridges lighter: the heights round it against its own.
             const float near4 =
                 (heights.At(x - 2, z) + heights.At(x + 2, z) + heights.At(x, z - 2) + heights.At(x, z + 2)) * 0.25f;
-            const float curvature = std::clamp((near4 - y) / step * 0.6f, -1.0f, 1.0f);
-            float shade = 1.0f - 0.25f * Smooth(0.0f, 1.0f, curvature) + 0.12f * Smooth(0.0f, 1.0f, -curvature);
+            const float curvature = E::Curvature(near4, y, step);
+            float shade = E::CurvatureShade(curvature);
             // How much of the sky it sees: deep valleys and the feet of slopes
             // get less light from it, as a terrain tool's ambient occlusion bakes it.
-            shade *= 0.55f + 0.45f * SkySeen(heights, x, z, step);
+            shade *= E::SkyLight(SkySeen(heights, x, z, step));
 
             const size_t i = static_cast<size_t>(z) * n + x;
             VertexPNTCD& vertex = out.vertices[i];
@@ -1007,9 +915,8 @@ bool BuildTerrainMesh(const TerrainHeights& heights, TerrainMesh& out, const uin
                         const int az = z0 + std::min((z - z0) / s * s, chunkCells - s);
                         const float fx = static_cast<float>(x - ax) / static_cast<float>(s);
                         const float fz = static_cast<float>(z - az) / static_cast<float>(s);
-                        const float between =
-                            (heights.At(ax, az) * (1.0f - fx) + heights.At(ax + s, az) * fx) * (1.0f - fz) +
-                            (heights.At(ax, az + s) * (1.0f - fx) + heights.At(ax + s, az + s) * fx) * fz;
+                        const float between = E::CoarseHeight(heights.At(ax, az), heights.At(ax + s, az),
+                                                              heights.At(ax, az + s), heights.At(ax + s, az + s), fx, fz);
                         worst = std::max(worst, std::fabs(heights.At(x, z) - between));
                     }
                 }
@@ -1132,7 +1039,7 @@ bool PackTerrainMesh(TerrainMesh& mesh)
 void ChooseLevels(const TerrainMesh& mesh, const Deki::Mat4& toClip, const Deki::Vector3& eye, float pixelsAtOne,
                   float pixelError, int8_t* outLevels)
 {
-    const float allowed = std::max(pixelError, 0.01f);
+    const float allowed = E::AllowedError(pixelError);
     for (uint32_t c = 0; c < mesh.ChunkCount(); ++c)
     {
         const TerrainChunk& chunk = mesh.chunks[c];
@@ -1160,7 +1067,7 @@ void ChooseLevels(const TerrainMesh& mesh, const Deki::Mat4& toClip, const Deki:
                               std::clamp(eye.z, chunk.boundsMin.z, chunk.boundsMax.z));
         const float distance = (nearest - eye).Length();
         int level = 0;
-        while (level + 1 < mesh.levels && chunk.error[level + 1] * pixelsAtOne <= allowed * std::max(distance, 1e-4f))
+        while (level + 1 < mesh.levels && E::CoarseEnough(chunk.error[level + 1], pixelsAtOne, allowed, distance))
         {
             ++level;
         }

@@ -1,5 +1,7 @@
 #include "TerrainTextures.h"
 
+#include "TerrainEquations.h"
+
 #include <deki/LogSystem.h>
 #include <deki/providers/Memory.h>
 
@@ -10,6 +12,10 @@
 
 namespace DekiTerrain
 {
+
+namespace E = Equations;
+using E::Byte;
+using E::Noise;
 
 uint8_t GroundVariant(int detail, bool photos, bool relief, float reliefDistance)
 {
@@ -96,58 +102,6 @@ Rgba Sample(const GroundImage& image, float u, float v)
         return top + (bottom - top) * fy;
     };
     return Rgba{ mix(&Rgba::r), mix(&Rgba::g), mix(&Rgba::b), mix(&Rgba::a) };
-}
-
-float Frac(float v)
-{
-    return v - std::floor(v);
-}
-
-float SmoothStep(float edge0, float edge1, float v)
-{
-    const float t = std::clamp((v - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
-
-float Hash(float x, float y)
-{
-    x = Frac(x * 123.34f);
-    y = Frac(y * 456.21f);
-    const float d = x * (x + 45.32f) + y * (y + 45.32f);
-    x += d;
-    y += d;
-    return Frac(x * y);
-}
-
-/// Value noise, 0 to 1.
-float Value(float x, float y)
-{
-    const float ix = std::floor(x);
-    const float iy = std::floor(y);
-    const float fx = x - ix;
-    const float fy = y - iy;
-    const float ux = fx * fx * fx * (fx * (fx * 6.0f - 15.0f) + 10.0f);
-    const float uy = fy * fy * fy * (fy * (fy * 6.0f - 15.0f) + 10.0f);
-    const float a = Hash(ix, iy);
-    const float b = Hash(ix + 1.0f, iy);
-    const float c = Hash(ix, iy + 1.0f);
-    const float d = Hash(ix + 1.0f, iy + 1.0f);
-    const float top = a + (b - a) * ux;
-    const float bottom = c + (d - c) * ux;
-    return top + (bottom - top) * uy;
-}
-
-/// Two octaves of it, the second turned, so no square of its grid shows.
-float Noise(float x, float y)
-{
-    const float tx = 0.8f * x - 0.6f * y;
-    const float ty = 0.6f * x + 0.8f * y;
-    return Value(x, y) * 0.65f + Value(tx * 2.03f + 17.1f, ty * 2.03f + 17.1f) * 0.35f;
-}
-
-uint8_t Byte(float v)
-{
-    return static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
 }
 
 }  // namespace
@@ -244,25 +198,25 @@ bool BuildLayerTextures(const GroundImage* photos, int count, Deki::Buffer<uint8
         }
         // An alpha that changes across the photo is its height. One that
         // does not says nothing, and the photo's brightness stands in.
-        const bool ownHeight = highest - lowest > 1.0f;
+        const bool ownHeight = E::AlphaIsHeight(lowest, highest);
         // Against its own average, halved; a channel the photo has none of
         // is its average all over.
         float scale[3];
         for (int ch = 0; ch < 3; ++ch)
         {
             const double average = sum[ch] / static_cast<double>(kTexels);
-            scale[ch] = average > 0.5 ? static_cast<float>(128.0 / average) : 0.0f;
+            scale[ch] = E::DetailScale(average);
         }
         for (size_t i = 0; i < kTexels; ++i)
         {
             for (int ch = 0; ch < 3; ++ch)
             {
-                const float v = scale[ch] > 0.0f ? rgb[i * 3 + ch] * scale[ch] : 128.0f;
+                const float v = E::Detail(rgb[i * 3 + ch], scale[ch]);
                 image[i * 4 + ch] = static_cast<uint8_t>(std::clamp(v + 0.5f, 0.0f, 255.0f));
             }
             if (!ownHeight)
             {
-                const float brightness = 0.299f * image[i * 4] + 0.587f * image[i * 4 + 1] + 0.114f * image[i * 4 + 2];
+                const float brightness = E::Brightness(image[i * 4], image[i * 4 + 1], image[i * 4 + 2]);
                 image[i * 4 + 3] = static_cast<uint8_t>(std::clamp(brightness + 0.5f, 0.0f, 255.0f));
             }
         }
@@ -315,53 +269,26 @@ void SharesAt(const GroundSpec& spec, float u, float v, float* share)
     const uint8_t* b = a + layers;
     const uint8_t* c = a + static_cast<size_t>(side) * layers;
     const uint8_t* d = c + layers;
-    float sum = 0.0f;
     for (int layer = 0; layer < layers; ++layer)
     {
         const float top = a[layer] + (b[layer] - a[layer]) * fx;
         const float bottom = c[layer] + (d[layer] - c[layer]) * fx;
         share[layer] = top + (bottom - top) * fy;
-        sum += share[layer];
     }
-    if (sum <= 0.0f)
-    {
-        share[0] = 1.0f;
-        return;
-    }
-    for (int layer = 0; layer < layers; ++layer)
-    {
-        share[layer] /= sum;
-    }
+    E::ToShares(share, layers);
 }
 
 }  // namespace
 
-// The ground's patches (PaintTerrainMesh): how far across the widest are, in
-// metres, how much lighter and darker they go, and how much drier and
-// lusher.
-constexpr float kPatchMetres = 85.0f;
-constexpr float kPatchLight = 0.27f;
-constexpr float kPatchDry = 0.12f;
-// Steep ground's crags: how thick a bed of the rock is and how far the rock
-// stands out, in metres, and how much its slope turns the map's normal.
-constexpr float kBedMetres = 26.0f;
-constexpr float kCragMetres = 2.2f;
-constexpr float kCragTurn = 0.75f;
 // The layer pick's noise: how far across its blobs are, in metres.
 constexpr float kPickMetres = 3.0f;
 // Worn slopes (GroundSpec::gullies): how many texels a side they are worn
 // at, half the shape map's, so a gully is a few of its texels wide and
-// reads from far off as one bold stroke, not fine combing; how rough the
-// heights are made first, in metres, so the water finds ways of its own
-// down them; how many droplets wear them, a texel each at gullies 1, and
-// how far each runs; how much darker a gully is and how much lighter a
-// crest; and how far round a texel they are looked for, in texels.
+// reads from far off as one bold stroke, not fine combing; how far each
+// droplet runs; and how far round a texel they are looked for, in texels.
+// The rest of their numbers are the equations' (TerrainEquations.h).
 constexpr int kWornSide = kShapeMapSide / 2;
-constexpr float kRoughMetres = 2.5f;
-constexpr float kWornDroplets = 0.6f;
 constexpr int kWornSteps = 48;
-constexpr float kGullyDark = 0.22f;
-constexpr float kCrestLight = 0.1f;
 constexpr int kNearTexels = 2;
 constexpr int kFarTexels = 5;
 
@@ -391,8 +318,6 @@ bool WornSlopes(const GroundSpec& spec, Deki::Buffer<float>& turn, Deki::Buffer<
     // ground has no creases along the mesh's cells.
     const auto corner = [&](int x, int z)
     { return spec.heights[static_cast<size_t>(std::clamp(z, 0, n - 1)) * n + std::clamp(x, 0, n - 1)]; };
-    const auto curve = [](float a, float b, float c, float d, float t)
-    { return b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d + t * (3.0f * (b - c) + d - a))); };
     const float toCorner = static_cast<float>(n - 1) / static_cast<float>(m - 1);
     const float metresATexel = spec.size / static_cast<float>(m - 1);
     for (int y = 0; y < m; ++y)
@@ -409,18 +334,16 @@ bool WornSlopes(const GroundSpec& spec, Deki::Buffer<float>& turn, Deki::Buffer<
             for (int j = 0; j < 4; ++j)
             {
                 const int z = iz - 1 + j;
-                rows[j] = curve(corner(ix - 1, z), corner(ix, z), corner(ix + 1, z), corner(ix + 2, z), fx);
+                rows[j] = E::CatmullRom(corner(ix - 1, z), corner(ix, z), corner(ix + 1, z), corner(ix + 2, z), fx);
             }
             const size_t i = static_cast<size_t>(y) * m + x;
-            base[i] = curve(rows[0], rows[1], rows[2], rows[3], fz);
+            base[i] = E::CatmullRom(rows[0], rows[1], rows[2], rows[3], fz);
             const float mx = static_cast<float>(x) * metresATexel;
             const float mz = static_cast<float>(y) * metresATexel;
-            const float rough = (Noise(mx / 28.0f + 7.7f, mz / 28.0f + 3.1f) - 0.5f) +
-                                (Noise(mx / 10.0f + 1.3f, mz / 10.0f + 9.9f) - 0.5f) * 0.4f;
-            worn[i] = base[i] + rough * kRoughMetres;
+            worn[i] = base[i] + E::Roughness(mx, mz) * E::kRoughMetres;
         }
     }
-    const int droplets = static_cast<int>(std::min(spec.gullies, 2.0f) * kWornDroplets * static_cast<float>(kTexels));
+    const int droplets = E::WornDroplets(spec.gullies, kTexels);
     if (!ErodeHeights(worn.Data(), m, spec.size, droplets, kWornSteps, 7))
     {
         return false;
@@ -430,13 +353,7 @@ bool WornSlopes(const GroundSpec& spec, Deki::Buffer<float>& turn, Deki::Buffer<
     { return h[static_cast<size_t>(std::clamp(y, 0, m - 1)) * m + std::clamp(x, 0, m - 1)]; };
     // A texel's normal's x and z from heights round it.
     const auto facing = [&](const Deki::Buffer<float>& h, int x, int y, float& nx, float& nz)
-    {
-        const float gx = (at(h, x + 1, y) - at(h, x - 1, y)) / (2.0f * metresATexel);
-        const float gz = (at(h, x, y + 1) - at(h, x, y - 1)) / (2.0f * metresATexel);
-        const float length = std::sqrt(gx * gx + gz * gz + 1.0f);
-        nx = -gx / length;
-        nz = -gz / length;
-    };
+    { E::SlopeNormal(at(h, x - 1, y), at(h, x + 1, y), at(h, x, y - 1), at(h, x, y + 1), metresATexel, nx, nz); };
     // What the water changed, its hollows against the ground round them.
     const auto change = [&](int x, int y) { return at(worn, x, y) - at(base, x, y); };
     const auto around = [&](int x, int y, int r)
@@ -454,11 +371,8 @@ bool WornSlopes(const GroundSpec& spec, Deki::Buffer<float>& turn, Deki::Buffer<
             turn[i * 2 + 1] = (wz - bz) * std::min(strength, 1.0f);
             // Above 0 in a hollow, below on a crest; in metres.
             const float here = change(x, y);
-            const float hollow = (around(x, y, kNearTexels) - here) * 0.9f + (around(x, y, kFarTexels) - here) * 0.3f;
-            const float dark = std::clamp(hollow / 1.2f, 0.0f, 1.0f);
-            const float light = std::clamp(-hollow, 0.0f, 1.0f);
-            shade[i] = 1.0f - kGullyDark * strength * dark * dark * (3.0f - 2.0f * dark) +
-                       kCrestLight * strength * light * light * (3.0f - 2.0f * light);
+            const float hollow = E::Hollow(here, around(x, y, kNearTexels), around(x, y, kFarTexels));
+            shade[i] = E::GullyShade(hollow, strength);
         }
     }
     return true;
@@ -499,7 +413,6 @@ bool BuildHorizonMap(const TerrainHeights& heights, Deki::Buffer<uint8_t>& out)
     // Half a corner apart near the place, then further apart the further
     // out: what is far off has to be large to stand above the horizon.
     constexpr float kFirstStep = 0.5f;
-    constexpr float kGrowth = 0.05f;
     static const float kWays[4][2] = { { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 0.0f, -1.0f } };
     uint8_t* map = out.Data();
     for (int y = 0; y < kHorizonMapSide; ++y)
@@ -513,7 +426,7 @@ bool BuildHorizonMap(const TerrainHeights& heights, Deki::Buffer<uint8_t>& out)
             for (int way = 0; way < 4; ++way)
             {
                 float steepest = 0.0f;
-                for (float d = kFirstStep;; d += std::max(kFirstStep, d * kGrowth))
+                for (float d = kFirstStep;; d += E::HorizonStep(d))
                 {
                     const float sx = gx + kWays[way][0] * d;
                     const float sz = gz + kWays[way][1] * d;
@@ -523,7 +436,7 @@ bool BuildHorizonMap(const TerrainHeights& heights, Deki::Buffer<uint8_t>& out)
                     }
                     steepest = std::max(steepest, (heightAt(sx, sz) - here) / (d * cell));
                 }
-                const float sine = steepest / std::sqrt(1.0f + steepest * steepest);
+                const float sine = E::SineOfSlope(steepest);
                 texel[way] = static_cast<uint8_t>(std::lround(std::sqrt(sine) * 255.0f));
             }
         }
@@ -564,9 +477,9 @@ bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
             const float u = static_cast<float>(x) / last;
             float nx = 0.0f, nz = 0.0f, shade = 1.0f;
             SurfaceAt(spec.surface, spec.surfaceResolution, u, v, nx, nz, shade);
-            const float up = std::sqrt(std::max(1.0f - nx * nx - nz * nz, 0.0f));
+            const float up = E::NormalUp(nx, nz);
             // From about 30 degrees of slope, in full from 50.
-            const float steep = std::clamp((0.87f - up) / 0.23f, 0.0f, 1.0f);
+            const float steep = E::Steepness(up);
             float stands = 0.0f;
             if (steep > 0.0f)
             {
@@ -584,16 +497,13 @@ bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
                 // The beds: bent over tens of metres and broken up over a
                 // few, so no two ledges run alike, and no thicker one place
                 // than another by chance.
-                const float bed = height / kBedMetres + Noise(mx / 70.0f, mz / 70.0f) * 5.0f +
-                                  Noise(mx / 17.0f + 5.3f, mz / 17.0f + 9.1f) * 1.4f;
-                const float across = bed - std::floor(bed);
+                const float across = E::Frac(E::Bed(height, mx, mz));
                 // A ledge: its face rises in the bed's first fifth, and it
                 // slopes back over the rest.
-                const float ledge = across < 0.2f ? across * 5.0f : 1.0f - (across - 0.2f) * 0.6f;
+                const float ledge = E::Ledge(across);
                 // Lumps and gullies down the face, of two sizes.
-                const float lump = Noise(mx / 11.0f + 13.1f, mz / 11.0f + 71.3f) * 0.65f +
-                                   Noise(mx / 4.5f + 3.7f, mz / 4.5f + 41.9f) * 0.35f;
-                stands = steep * kCragMetres * spec.crags * (ledge * 0.35f + lump * 0.65f);
+                const float lump = E::Lump(mx, mz);
+                stands = E::CragHeight(steep, spec.crags, ledge, lump);
             }
             relief[static_cast<size_t>(y) * kShapeMapSide + x] = stands;
         }
@@ -620,7 +530,7 @@ bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
     std::sort(order.Data(), order.Data() + kTexels, [&](uint32_t a, uint32_t b) { return noise[a] < noise[b]; });
     for (size_t rank = 0; rank < kTexels; ++rank)
     {
-        map[static_cast<size_t>(order[rank]) * 4 + 3] = Byte((static_cast<float>(rank) + 0.5f) / kTexels);
+        map[static_cast<size_t>(order[rank]) * 4 + 3] = Byte(E::PickValue(rank, kTexels));
     }
 
     const auto stands = [&](int x, int y)
@@ -665,10 +575,10 @@ bool BuildShapeMap(const GroundSpec& spec, Deki::Buffer<uint8_t>& out)
                 const float here = stands(x, y);
                 const float gx = (stands(x + 1, y) - stands(x - 1, y)) / (2.0f * metresATexel);
                 const float gz = (stands(x, y + 1) - stands(x, y - 1)) / (2.0f * metresATexel);
-                nx = std::clamp(nx - gx * kCragTurn, -0.98f, 0.98f);
-                nz = std::clamp(nz - gz * kCragTurn, -0.98f, 0.98f);
+                nx = E::CragTurned(nx, gx);
+                nz = E::CragTurned(nz, gz);
                 const float round = (stands(x + 2, y) + stands(x - 2, y) + stands(x, y + 2) + stands(x, y - 2)) * 0.25f;
-                hollow *= 1.0f + (here - round) / kCragMetres * 0.9f;
+                hollow *= E::CragShade(here, round);
             }
             uint8_t* texel = map + (static_cast<size_t>(y) * kShapeMapSide + x) * 4;
             texel[0] = Byte(nx * 0.5f + 0.5f);
@@ -705,16 +615,7 @@ bool PaintTerrainMesh(const GroundSpec& spec, TerrainMesh& mesh, Deki::Buffer<Te
             TerrainCorner corner;
             // A byte a layer, adding up to 255: what rounding leaves over or
             // short goes to the strongest.
-            int strongest = 0;
-            int given = 0;
-            for (int layer = 0; layer < spec.layerCount; ++layer)
-            {
-                corner.layers[layer] = Byte(share[layer]);
-                given += corner.layers[layer];
-                strongest = share[layer] > share[strongest] ? layer : strongest;
-            }
-            corner.layers[strongest] =
-                static_cast<uint8_t>(std::clamp(static_cast<int>(corner.layers[strongest]) + 255 - given, 0, 255));
+            E::ShareBytes(share, spec.layerCount, corner.layers);
 
             // No field is one colour from end to end: lighter and darker in
             // patches tens of metres across, and here drier and yellower,
@@ -725,26 +626,15 @@ bool PaintTerrainMesh(const GroundSpec& spec, TerrainMesh& mesh, Deki::Buffer<Te
             {
                 const float mx = u * spec.size;
                 const float mz = v * spec.size;
-                const float patch =
-                    Noise(mx / kPatchMetres, mz / kPatchMetres) * 0.65f +
-                    Noise(mx / (kPatchMetres * 0.27f) + 31.7f, mz / (kPatchMetres * 0.27f) + 11.3f) * 0.35f;
-                const float light = 1.0f + kPatchLight * spec.patches * (patch * 2.0f - 1.0f);
-                const float dry =
-                    kPatchDry * spec.patches *
-                    (Noise(mx / (kPatchMetres * 1.6f) + 57.1f, mz / (kPatchMetres * 1.6f) + 83.9f) * 2.0f - 1.0f);
-                tint[0] = light * (1.0f + dry);
-                tint[1] = light * (1.0f + dry * 0.3f);
-                tint[2] = light * (1.0f - dry * 1.4f);
+                const float light = E::PatchLight(E::Patch(mx, mz), spec.patches);
+                const float dry = E::PatchDry(E::Dryness(mx, mz), spec.patches);
+                E::PatchTint(light, dry, tint);
             }
             const float shade = static_cast<float>(mesh.surface[i * 4 + 2]) / 255.0f * kGroundShadeRange;
             uint32_t channel[3];
             for (int ch = 0; ch < 3; ++ch)
             {
-                float albedo = 0.0f;
-                for (int layer = 0; layer < spec.layerCount; ++layer)
-                {
-                    albedo += share[layer] * (spec.colours ? spec.colours[layer][ch] : 0.5f);
-                }
+                const float albedo = E::Albedo(share, spec.colours, spec.layerCount, ch);
                 channel[ch] = Byte(albedo * tint[ch] * shade);
             }
             corner.colour = 0xFF000000u | (channel[2] << 16) | (channel[1] << 8) | channel[0];
@@ -787,7 +677,7 @@ bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float 
             const float u = static_cast<float>(x) / last;
             float nx = 0.0f, nz = 0.0f, shade = 1.0f;
             SurfaceAt(mesh.surface.Data(), mesh.resolution, u, v, nx, nz, shade);
-            const float ny = std::sqrt(std::max(1.0f - nx * nx - nz * nz, 0.0f));
+            const float ny = E::NormalUp(nx, nz);
             const float wx = (u - 0.5f) * size;
             const float wz = (v - 0.5f) * size;
             const float here = heights.Sample(wx, wz) / level;
@@ -795,34 +685,23 @@ bool PaintByRules(const PaintRules& rules, const TerrainHeights& heights, float 
             const float broad = Noise(wx / 31.0f + offset, wz / 31.0f);
             const float fine = Noise(wx / 7.0f + offset, wz / 7.0f);
 
-            const float rock = SmoothStep(0.22f, 0.38f, slope + (fine - 0.5f) * 0.12f);
-            const float snow = rules.snowLine > 0.0f
-                                   ? SmoothStep(rules.snowLine, rules.snowLine + 0.06f, here + (broad - 0.5f) * 0.1f) *
-                                         (1.0f - SmoothStep(0.42f, 0.62f, slope))
-                                   : 0.0f;
-            const float sand =
-                rules.shoreLine > 0.0f
-                    ? 1.0f - SmoothStep(rules.shoreLine, rules.shoreLine + std::max(rules.shoreWidth, 0.001f),
-                                        here + (fine - 0.5f) * 0.01f)
-                    : 0.0f;
-            const float earth = SmoothStep(0.62f, 0.8f, broad * 0.65f + fine * 0.35f + rules.bareEarth * 0.3f);
+            const float rock = E::RockShare(slope, fine);
+            const float snow = E::SnowShare(rules.snowLine, here, broad, slope);
+            const float sand = E::SandShare(rules.shoreLine, rules.shoreWidth, here, fine);
+            const float earth = E::EarthShare(broad, fine, rules.bareEarth);
             // Each one's share: earth and sand over the ground, rock over
             // them, snow over all.
-            const float open = (1.0f - rock) * (1.0f - snow);
+            const E::RuleShares shares = E::LayRules(rock, snow, sand, earth);
             float share[kMaxTerrainLayers] = {};
             // A rule with no layer, or one past the count, lays its share
             // where `instead` says, and that failing, on the first layer.
             const auto lay = [&](int8_t layer, float amount, int8_t instead)
-            {
-                const auto valid = [&](int8_t l) { return l >= 0 && l < layerCount; };
-                const int8_t to = valid(layer) ? layer : (valid(instead) ? instead : 0);
-                share[to] += amount;
-            };
-            lay(rules.ground, (1.0f - earth) * (1.0f - sand) * open, 0);
-            lay(rules.earth, earth * (1.0f - sand) * open, rules.ground);
-            lay(rules.sand, sand * open, rules.earth >= 0 ? rules.earth : rules.ground);
-            lay(rules.rock, rock * (1.0f - snow), rules.ground);
-            lay(rules.snow, snow, rules.ground);
+            { share[E::RuleLayer(layer, instead, layerCount)] += amount; };
+            lay(rules.ground, shares.ground, 0);
+            lay(rules.earth, shares.earth, rules.ground);
+            lay(rules.sand, shares.sand, rules.earth >= 0 ? rules.earth : rules.ground);
+            lay(rules.rock, shares.rock, rules.ground);
+            lay(rules.snow, shares.snow, rules.ground);
             uint8_t* texel = out.Data() + (static_cast<size_t>(y) * side + x) * layerCount;
             for (int layer = 0; layer < layerCount; ++layer)
             {
