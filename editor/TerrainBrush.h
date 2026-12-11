@@ -64,12 +64,12 @@ public:
     virtual const char* Name() const = 0;
     /// Its own settings, drawn under Brush Size and Strength while it is the
     /// brush out.
-    virtual void DrawSettings(const TerrainGround& ground) { (void)ground; }
+    virtual void DrawSettings([[maybe_unused]] const TerrainGround& ground) {}
     /// The button went down over the ground.
-    virtual void BeginStroke(const TerrainGround& ground) { (void)ground; }
+    virtual void BeginStroke([[maybe_unused]] const TerrainGround& ground) {}
     virtual void Dab(const TerrainGround& ground, const TerrainDab& dab) = 0;
     /// The button came up, or the brush was put away mid stroke.
-    virtual void EndStroke(const TerrainGround& ground) { (void)ground; }
+    virtual void EndStroke([[maybe_unused]] const TerrainGround& ground) {}
 };
 
 /// Adds `brush` to every Terrain's Brushes row, and takes it out again. The

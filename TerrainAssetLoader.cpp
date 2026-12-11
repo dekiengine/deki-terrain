@@ -8,6 +8,8 @@
 
 #include <deki/assets/AssetManager.h>
 
+#include <memory>
+
 namespace DekiTerrain
 {
 
@@ -22,22 +24,20 @@ void DekiTerrainRegisterAssetLoader()
 
     auto loader = [](const char* path) -> void*
     {
-        auto* terrain = new TerrainAsset();
+        auto terrain = std::make_unique<TerrainAsset>();
         if (terrain->LoadFromFile(path))
         {
-            return terrain;
+            return terrain.release();
         }
-        delete terrain;
         return nullptr;
     };
     auto memLoader = [](const uint8_t* data, size_t size) -> void*
     {
-        auto* terrain = new TerrainAsset();
+        auto terrain = std::make_unique<TerrainAsset>();
         if (terrain->LoadFromMemory(data, size))
         {
-            return terrain;
+            return terrain.release();
         }
-        delete terrain;
         return nullptr;
     };
     auto unloader = [](void* asset) { delete static_cast<TerrainAsset*>(asset); };

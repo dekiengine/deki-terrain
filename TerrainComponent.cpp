@@ -298,10 +298,10 @@ const Deki3D::Mesh3D* TerrainComponent::ProvideMesh()
     return &m_Mesh;
 }
 
-const Deki3D::Mesh3D* TerrainComponent::ProvideMeshSeen(const Deki3D::MeshView& view, float pixelsAcross)
+const Deki3D::Mesh3D* TerrainComponent::ProvideMeshSeen(const Deki3D::MeshView& view,
+                                                        [[maybe_unused]] float pixelsAcross)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "Terrain levels of detail");
-    (void)pixelsAcross;
     Refresh();
     if (!Ground())
     {

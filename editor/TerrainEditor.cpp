@@ -1927,10 +1927,9 @@ public:
 "required":["path","x","z"]})JSON";
     }
 
-    bool Run(const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
+    bool Run([[maybe_unused]] const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
              std::string& error) override
     {
-        (void)context;
         const json args = json::parse(argsJson.empty() ? "{}" : argsJson, nullptr, false);
         if (!args.is_object() || !args.contains("path"))
         {
