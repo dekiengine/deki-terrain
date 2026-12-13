@@ -35,11 +35,13 @@ var NAVTREE =
       [ "지형 설정", "index.html#s-terrain-settings", null ]
     ] ],
     [ "변경 내역", "index.html#changelog", [
-      [ "0.50.0", "index.html#autotoc_md0", null ],
-      [ "Added", "index.html#autotoc_md1", null ],
-      [ "Fixed", "index.html#autotoc_md2", null ],
-      [ "Changed", "index.html#autotoc_md3", null ],
-      [ "Added", "index.html#autotoc_md4", null ]
+      [ "0.60.0", "index.html#autotoc_md0", null ],
+      [ "Changed", "index.html#autotoc_md1", null ],
+      [ "0.50.0", "index.html#autotoc_md2", null ],
+      [ "Added", "index.html#autotoc_md3", null ],
+      [ "Fixed", "index.html#autotoc_md4", null ],
+      [ "Changed", "index.html#autotoc_md5", null ],
+      [ "Added", "index.html#autotoc_md6", null ]
     ] ]
   ] ]
 ];
